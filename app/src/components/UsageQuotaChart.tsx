@@ -14,6 +14,7 @@ interface UsageQuotaChartProps {
   pace: QuotaPace | null;
   quota: QuotaView | null;
   observedAt?: number;
+  observedOnly?: boolean;
   mode?: PaceMode;
   onModeChange?: (mode: PaceMode) => void;
 }
@@ -126,20 +127,34 @@ export function UsageQuotaChart({
   pace,
   quota,
   observedAt = Math.floor(Date.now() / 1_000),
+  observedOnly = false,
   mode = "suggested",
   onModeChange = () => undefined,
 }: UsageQuotaChartProps) {
   const [tooltip, setTooltip] = useState<ChartTooltip | null>(null);
+  const [recent, setRecent] = useState(false);
+  const recentView = observedOnly && recent && history.length > 0;
   const visibleBuckets = buckets.slice(-7);
   const firstDate = visibleBuckets.at(0)?.startDate;
   const lastDate = visibleBuckets.at(-1)?.startDate;
   const periodStart =
-    quota === null
+    quota === null || quota.resetsAt <= 0
       ? null
       : quota.resetsAt - quota.windowDurationMins * 60;
-  const rangeStart = periodStart ?? (firstDate ? localMidnight(firstDate) : null);
-  const rangeEnd =
-    quota?.resetsAt ?? (lastDate ? nextLocalMidnight(lastDate) : null);
+  const firstObservation = history[0]?.observedAt;
+  const lastObservation = history.at(-1)?.observedAt;
+  const dataStarts = [
+    firstDate ? localMidnight(firstDate) : null,
+    observedOnly && firstObservation ? firstObservation - 1800 : null,
+  ].filter((value): value is number => value !== null);
+  const dataEnds = [
+    lastDate ? nextLocalMidnight(lastDate) : null,
+    observedOnly && lastObservation ? lastObservation + 1800 : null,
+  ].filter((value): value is number => value !== null);
+  const rangeStart = recentView ? (firstObservation ?? 0) - 30
+    : periodStart ?? (dataStarts.length ? Math.min(...dataStarts) : null);
+  const rangeEnd = recentView ? (lastObservation ?? 0) + 30
+    : (periodStart !== null ? quota?.resetsAt : null) ?? (dataEnds.length ? Math.max(...dataEnds) : null);
   const rangeSeconds =
     rangeStart !== null && rangeEnd !== null ? rangeEnd - rangeStart : 0;
   const xAt = (timestamp: number) => {
@@ -151,11 +166,11 @@ export function UsageQuotaChart({
     return LEFT + ratio * (RIGHT - LEFT);
   };
   const timeBoundaries =
-    rangeStart !== null && rangeEnd !== null && rangeSeconds > 0
+    !recentView && rangeStart !== null && rangeEnd !== null && rangeSeconds > 0
       ? calendarBoundaries(rangeStart, rangeEnd)
       : [];
   const chartSlots =
-    timeBoundaries.length >= 2
+    recentView ? [] : timeBoundaries.length >= 2
       ? timeBoundaries.slice(0, -1).map((start, index) => {
           const end = timeBoundaries[index + 1];
           const slotDate = localDateKey(start);
@@ -187,7 +202,7 @@ export function UsageQuotaChart({
           title: bucket.startDate,
         }));
   const estimatedTokens =
-    quota === null
+    quota === null || observedOnly
       ? null
       : estimateCurrentDayTokens({
           buckets,
@@ -220,15 +235,15 @@ export function UsageQuotaChart({
               point.observedAt >= rangeStart && point.observedAt <= rangeEnd,
           )
           .sort((left, right) => left.observedAt - right.observedAt)
-          .filter(point => point.observedAt > rangeStart);
+          .filter(point => observedOnly || point.observedAt > rangeStart);
   let previousRemaining = 100;
   const quotaPoints =
-    rangeStart !== null && observedQuotaPoints.length >= 2
-      ? [
+    rangeStart !== null && observedQuotaPoints.length >= (observedOnly ? 1 : 2)
+      ? (observedOnly ? observedQuotaPoints : [
           { observedAt: rangeStart, remainingPercent: 100 },
           ...observedQuotaPoints,
-        ].map(point => {
-          const remainingPercent = Math.min(
+        ]).map(point => {
+          const remainingPercent = observedOnly ? clampPercent(point.remainingPercent) : Math.min(
             previousRemaining,
             clampPercent(point.remainingPercent),
           );
@@ -244,7 +259,7 @@ export function UsageQuotaChart({
   const remainingPath =
     quotaPoints.length >= 2 ? smoothPath(quotaPoints) : null;
   const guidance =
-    quota === null
+    quota === null || quota.resetsAt <= 0
       ? null
       : suggestedPace({
           remainingPercent: quota.remainingPercent,
@@ -294,7 +309,11 @@ export function UsageQuotaChart({
       aria-label="最近 7 日 Token 与剩余额度"
     >
       <div className="usage-chart-toolbar">
-        <span>当前额度周期</span>
+        <span>{recentView ? "最近额度观测" : "当前额度周期"}</span>
+        {observedOnly && history.length > 0 && <button type="button" className="quota-observation-toggle"
+          aria-pressed={recentView} onClick={() => { setRecent(value => !value); setTooltip(null); }}>
+          {recentView ? "返回完整周期" : "放大额度曲线"}
+        </button>}
         <div className="pace-toolbar-actions">
           <div className="pace-mode-control" aria-label="节奏指标">
             <button
@@ -455,7 +474,6 @@ export function UsageQuotaChart({
           );
         })}
         {remainingPath && (
-          <>
             <path
               className="remaining-quota-line"
               data-testid="remaining-quota-line"
@@ -464,7 +482,8 @@ export function UsageQuotaChart({
             >
               <title>账号剩余额度</title>
             </path>
-            {quotaPoints.slice(-1).map(point => {
+        )}
+        {quotaPoints.slice(-1).map(point => {
               const key = `quota-${point.observedAt}`;
               const value = `${point.remainingPercent.toFixed(1)}%`;
               const label = new Intl.DateTimeFormat("zh-CN", {
@@ -518,8 +537,10 @@ export function UsageQuotaChart({
                 />
               );
             })}
-          </>
-        )}
+        {recentView && [firstObservation, lastObservation].filter((value, index, list): value is number => value !== undefined && list.indexOf(value) === index)
+          .map(timestamp => <text className="usage-date-label" key={timestamp} x={xAt(timestamp)} y={126}>
+            {new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit" }).format(timestamp * 1000)}
+          </text>)}
       </svg>
       {tooltip && (
         <output
@@ -540,8 +561,11 @@ export function UsageQuotaChart({
         </output>
       )}
       </div>
+      {observedOnly && quotaPoints.length < 2 && <small className="quota-observation-note">
+        {quotaPoints.length === 1 ? "已记录 1 次额度观测，下一次采集后显示曲线。" : "正在采集额度历史。"}
+      </small>}
       <div className="usage-chart-legend" aria-hidden="true">
-        <span className="legend-token">Token</span>
+        {!recentView && <span className="legend-token">Token</span>}
         <span className="legend-quota">剩余额度</span>
         <span className="legend-ideal">正常速度</span>
       </div>

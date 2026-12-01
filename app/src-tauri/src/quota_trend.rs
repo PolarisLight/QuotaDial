@@ -51,6 +51,28 @@ pub fn build_trend(points: &[RateObservation], window_duration_mins: i64) -> Quo
     QuotaTrend { history, pace }
 }
 
+pub fn build_observed_trend(points: &[RateObservation], window_duration_mins: i64) -> QuotaTrend {
+    let mut ordered = points.to_vec();
+    ordered.sort_by_key(|point| point.observed_at);
+    let history = if ordered.len() > MAX_HISTORY_POINTS {
+        (0..MAX_HISTORY_POINTS)
+            .map(|slot| &ordered[slot * (ordered.len() - 1) / (MAX_HISTORY_POINTS - 1)])
+            .collect::<Vec<_>>()
+    } else {
+        ordered.iter().collect()
+    };
+    QuotaTrend {
+        history: history
+            .into_iter()
+            .map(|point| QuotaHistoryPoint {
+                observed_at: point.observed_at,
+                remaining_percent: (100.0 - point.used_percent).clamp(0.0, 100.0),
+            })
+            .collect(),
+        pace: build_trend(&ordered, window_duration_mins).pace,
+    }
+}
+
 fn downsample_history(points: &[RateObservation]) -> Vec<QuotaHistoryPoint> {
     let Some(first) = points.first() else {
         return Vec::new();

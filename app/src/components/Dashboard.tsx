@@ -1,5 +1,6 @@
+import { activeSubscriptions, isSubscriptionId } from "../lib/subscriptions";
 import { ArrowClockwise, CloudSlash, WarningCircle } from "@phosphor-icons/react";
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { useDashboard } from "../hooks/useDashboard";
 import { backend } from "../lib/backend";
 import { summarizeMonthlyValue } from "../lib/costSummary";
@@ -8,7 +9,7 @@ import {
   DEFAULT_APP_SETTINGS,
   type AppSettings,
 } from "../types/settings";
-import { AppSidebar } from "./AppSidebar";
+import { AppSidebar, type DashboardDestination, type ProviderDestination } from "./AppSidebar";
 import { QuotaCard } from "./QuotaCard";
 import { SessionDetails } from "./SessionDetails";
 import { SettingsPage } from "./SettingsPage";
@@ -22,9 +23,15 @@ interface DashboardViewProps {
   onRefresh: () => void;
   settings?: AppSettings;
   version?: string;
-  destination?: "overview" | "settings";
-  onNavigate?: (destination: "overview" | "settings") => void;
+  destination?: DashboardDestination;
+  onNavigate?: (destination: DashboardDestination) => void;
   onSaveSettings?: (settings: AppSettings) => Promise<void>;
+  preview?: { provider: string; source: string; status?: string; controls: ReactNode; onBack: () => void;
+    usageScope?: string; sessionUnavailable?: string; showSessionTitles?: boolean; onRescan?: () => Promise<void>; quotaMetrics?: { label: string; value: string }[]; };
+  embedded?: boolean;
+  providerPage?: ReactNode;
+  homePage?: ReactNode;
+  multiProvider?: boolean;
 }
 
 export function DashboardView({
@@ -34,28 +41,17 @@ export function DashboardView({
   error,
   onRefresh,
   settings = DEFAULT_APP_SETTINGS,
-  version = "0.1.2",
+  version = "0.1.3",
   destination = "overview",
   onNavigate = () => undefined,
   onSaveSettings = async () => undefined,
+  preview,
+  embedded,
+  providerPage,
+  homePage,
+  multiProvider,
 }: DashboardViewProps) {
-  return (
-    <div
-      className="app-window"
-      style={{ width: "100vw", height: "100vh", margin: 0, overflow: "hidden" }}
-    >
-      <AppSidebar
-        destination={destination}
-        version={version}
-        onNavigate={onNavigate}
-      />
-      <main
-        className="content"
-        style={{
-          height: "100%",
-          overflow: "hidden",
-        }}
-      >
+  const overviewPage = (
         <div
           className={`page-scroll ${destination !== "overview" ? "inactive" : ""}`}
           data-page="overview"
@@ -68,21 +64,25 @@ export function DashboardView({
           }}
         >
           <>
+            {preview && !embedded && <button className="provider-detail-back" type="button" onClick={preview.onBack}>← 额度总览</button>}
             <header className="page-header">
               <div>
-                <span className="eyebrow">Codex 使用情况</span>
-                <h1>使用概览</h1>
-                <p>账号额度与 Token，覆盖所有设备。</p>
+                <span className="eyebrow">{preview ? preview.source : "Codex 使用情况"}</span>
+                <h1>{preview ? `${preview.provider} 使用详情` : multiProvider ? "Codex 使用概览" : "使用概览"}</h1>
+                <p>{preview ? "更新记录、消耗趋势与本机会话" : "账号额度与 Token，覆盖所有设备。"}</p>
               </div>
               {snapshot && (
                 <div
                   className={`connection-status ${snapshot.isStale ? "stale" : ""}`}
                 >
                   <span />
-                  {snapshot.isStale ? "数据已过期" : "账号已连接"}
+                  {preview ? (preview.status ?? "布局预览")
+                    : snapshot.isStale ? (snapshot.connectionError ? "数据已过期" : snapshot.observedAt ? "上次记录 · 正在刷新" : "正在刷新")
+                    : "账号已连接"}
                 </div>
               )}
             </header>
+            {preview?.controls}
 
             {loading && !snapshot ? (
               <DashboardSkeleton />
@@ -111,11 +111,13 @@ export function DashboardView({
                       quota={snapshot.primaryQuota}
                       observedAt={snapshot.observedAt}
                       refreshing={refreshing}
-                      monthlyValue={summarizeMonthlyValue(
+                      monthlyValue={preview ? undefined : summarizeMonthlyValue(
                         snapshot.localSessions.monthlySummary,
                         settings.monthlySubscriptionUsd,
                       )}
                       onRefresh={onRefresh}
+                      hideRefresh={Boolean(preview)}
+                      extraMetrics={preview?.quotaMetrics}
                     />
                   ) : (
                     <div className="panel inline-empty">
@@ -130,18 +132,33 @@ export function DashboardView({
                     pace={snapshot.quotaPace}
                     quota={snapshot.primaryQuota}
                     observedAt={snapshot.observedAt}
+                    external={Boolean(preview)}
+                    usageScope={preview?.usageScope}
                     paceMode={settings.paceMode}
                     onPaceModeChange={paceMode =>
                       void onSaveSettings({ ...settings, paceMode })
                     }
                   />
                 </section>
-                <SessionDetails view={snapshot.localSessions} />
+                {preview?.sessionUnavailable ? (
+                  <section className="panel external-session-note"><h2>项目与会话</h2><p>{preview.sessionUnavailable}</p></section>
+                ) : <SessionDetails view={snapshot.localSessions} showTitles={preview?.showSessionTitles} onRescan={preview?.onRescan} />}
               </>
             )}
           </>
         </div>
-        <div
+  );
+  if (embedded) return overviewPage;
+  return (
+    <div className="app-window"
+      style={{ width: "100vw", height: "100vh", margin: 0, overflow: "hidden", gridTemplateColumns: preview ? "minmax(0, 1fr)" : undefined }}>
+      {!preview && <AppSidebar destination={destination} version={version} onNavigate={onNavigate}
+        multiProvider={multiProvider} settings={settings} />}
+      <main className="content" style={{ height: "100%", overflow: "hidden" }}>
+        {overviewPage}
+        {homePage}
+        {providerPage}
+        {!preview && <div
           className={`page-scroll ${destination !== "settings" ? "inactive" : ""}`}
           data-page="settings"
           aria-hidden={destination !== "settings"}
@@ -154,10 +171,11 @@ export function DashboardView({
         >
           <SettingsPage
             settings={settings}
-            onBack={() => onNavigate("overview")}
+            onBack={() => onNavigate(multiProvider ? "home" : "overview")}
             onSave={onSaveSettings}
+            manageSubscriptions={multiProvider && destination === "settings"}
           />
-        </div>
+        </div>}
       </main>
     </div>
   );
@@ -204,17 +222,30 @@ function ConnectionError({
   );
 }
 
-export function Dashboard() {
+export function Dashboard({ renderProvider, renderHome, initialDestination }: {
+  renderProvider?: (destination: ProviderDestination, settings: AppSettings, saveSettings: (settings: AppSettings) => Promise<void>) => ReactNode;
+  renderHome?: (snapshot: DashboardSnapshot | null, navigate: (destination: DashboardDestination) => void, settings: AppSettings) => ReactNode;
+  initialDestination?: DashboardDestination;
+} = {}) {
   const dashboard = useDashboard();
-  const [destination, setDestination] = useState<"overview" | "settings">(
-    "overview",
-  );
+  const [requestedDestination, setDestination] = useState<DashboardDestination>(initialDestination ?? (renderHome ? "home" : "overview"));
   const [settings, setSettings] = useState(DEFAULT_APP_SETTINGS);
-  const [version, setVersion] = useState("0.1.2");
+  const [version, setVersion] = useState("0.1.3");
   useEffect(() => {
     void backend.getAppSettings().then(setSettings);
     void backend.getAppVersion().then(setVersion);
   }, []);
+  const multiProvider = Boolean(renderProvider);
+  const destination = multiProvider && isSubscriptionId(requestedDestination)
+    && !activeSubscriptions(settings).some(entry => entry.id === requestedDestination)
+    ? "home" : requestedDestination;
+  useEffect(() => {
+    if (!multiProvider) return;
+    const listening = backend.onOpenProvider(id => {
+      if (isSubscriptionId(id)) setDestination(id);
+    });
+    return () => { void listening.then(dispose => dispose()).catch(() => undefined); };
+  }, [multiProvider]);
   useEffect(() => {
     if (settings.theme === "system") {
       delete document.documentElement.dataset.theme;
@@ -252,8 +283,12 @@ export function Dashboard() {
     };
   }, []);
 
+  const saveSettings = async (value: AppSettings) => setSettings(await backend.saveAppSettings(value));
   return (
     <DashboardView
+      multiProvider={multiProvider}
+      providerPage={isSubscriptionId(destination) && destination !== "overview" ? renderProvider?.(destination, settings, saveSettings) : undefined}
+      homePage={destination === "home" ? renderHome?.(dashboard.snapshot, setDestination, settings) : undefined}
       snapshot={dashboard.snapshot}
       loading={dashboard.loading}
       refreshing={dashboard.refreshing}
@@ -263,10 +298,7 @@ export function Dashboard() {
       version={version}
       destination={destination}
       onNavigate={setDestination}
-      onSaveSettings={async value => {
-        const saved = await backend.saveAppSettings(value);
-        setSettings(saved);
-      }}
+      onSaveSettings={saveSettings}
     />
   );
 }

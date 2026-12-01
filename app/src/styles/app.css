@@ -1725,3 +1725,104 @@ h2 {
     backdrop-filter: none;
   }
 }
+
+.subscription-setting-name,
+.subscription-setting-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.subscription-setting-name {
+  min-width: 0;
+}
+
+.subscription-setting-name small {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+}
+
+.subscription-setting-actions {
+  flex-wrap: wrap;
+}
+
+.subscription-setting-actions button,
+.subscription-setting-form input {
+  min-height: 28px;
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.subscription-setting-actions button:enabled {
+  cursor: pointer;
+}
+
+.subscription-setting-actions button:enabled:hover {
+  background: var(--accent-soft);
+}
+
+.subscription-setting-form {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 8px;
+}
+
+.subscription-setting-form input {
+  width: 130px;
+}
+
+.session-time {
+  min-width: 0;
+}
+
+.session-time .session-display-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quota-observation-toggle {
+  background: transparent;
+  color: var(--accent);
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  cursor: pointer;
+}
+.quota-observation-note {
+  color: var(--muted);
+}
+
+.balance-detail .panel {
+  margin-bottom: 14px;
+  padding: 20px;
+}
+
+.balance-detail .panel > strong {
+  display: block;
+  margin: 8px 0 14px;
+  font-size: 32px;
+  font-variant-numeric: tabular-nums;
+}
+
+.balance-detail dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 20px;
+  margin: 0;
+}
+
+.balance-detail dd {
+  margin: 4px 0 0;
+}
+
+.balance-detail a,
+.subscription-setting-actions a,
+.provider-detail-controls a {
+  color: var(--accent);
+}

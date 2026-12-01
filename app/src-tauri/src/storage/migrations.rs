@@ -9,6 +9,8 @@ const MIGRATIONS: &[(i64, &str)] = &[
         4,
         include_str!("../../migrations/004_event_project_context.sql"),
     ),
+    (5, include_str!("../../migrations/005_provider_quota.sql")),
+    (6, "CREATE TABLE price_sync (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), checked_at INTEGER NOT NULL);"),
 ];
 
 pub fn run(connection: &mut Connection) -> Result<(), AppError> {

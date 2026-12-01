@@ -24,18 +24,51 @@ use tauri::{Emitter, Manager};
 use tauri_plugin_autostart::ManagerExt as AutostartManagerExt;
 use tauri_plugin_notification::NotificationExt;
 
+pub fn run_preview() {
+    run_app(true);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let started_by_autostart = is_autostart_launch(std::env::args_os());
-    tauri::Builder::default()
-        .plugin(tauri_plugin_autostart::init(
-            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-            Some(vec!["--autostart"]),
-        ))
-        .plugin(tauri_plugin_notification::init())
+    run_app(false);
+}
+
+fn run_app(preview: bool) {
+    let mut context = tauri::generate_context!();
+    if preview {
+        let config = context.config_mut();
+        config.identifier.push_str(".preview");
+        config.app.windows.retain(|window| window.label == "main");
+        let window = config
+            .app
+            .windows
+            .first_mut()
+            .expect("preview requires a main window");
+        window.title = "QuotaDial 预览版 · 真实数据".into();
+        window.url = tauri::WebviewUrl::App("index.html?desktopPreview=1".into());
+    }
+    let started_by_autostart = !preview && is_autostart_launch(std::env::args_os());
+    let mut builder = tauri::Builder::default();
+    if !preview {
+        builder = builder
+            .plugin(tauri_plugin_autostart::init(
+                tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+                Some(vec!["--autostart"]),
+            ))
+            .plugin(tauri_plugin_notification::init());
+    }
+    builder
         .invoke_handler(tauri::generate_handler![
             commands::get_dashboard_snapshot,
             commands::get_tray_snapshot,
+            commands::read_provider_snapshots,
+            commands::connect_subscription_api_key,
+            commands::read_claude_local_usage,
+            commands::read_antigravity_local_usage,
+            commands::open_subscription_login,
+            commands::subscription_statuses,
+            commands::open_provider_dashboard,
+            commands::save_antigravity_snapshot,
             commands::refresh_account,
             commands::refresh_tray_snapshot,
             commands::rescan_sessions,
@@ -45,8 +78,8 @@ pub fn run() {
             commands::hide_tray_panel,
             commands::quit_app
         ])
-        .on_window_event(|window, event| {
-            if tray::should_hide_on_close(window.label()) {
+        .on_window_event(move |window, event| {
+            if !preview && tray::should_hide_on_close(window.label()) {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                     let _ = window.hide();
@@ -72,7 +105,7 @@ pub fn run() {
                 &app_data.join("account-observations.sqlite3"),
             )?);
             let settings = settings::SettingsRuntime::new(repository.load_settings()?);
-            if settings.current().launch_at_login {
+            if !preview && settings.current().launch_at_login {
                 app.autolaunch().enable()?;
             }
             let source = Arc::new(CodexAccountSource::new());
@@ -83,14 +116,39 @@ pub fn run() {
                 sessions.clone(),
             ));
             let (shutdown, _) = tokio::sync::watch::channel(false);
-            let _tray = tray::build(app.handle(), monitor.clone(), sessions.clone())?;
-            if !started_by_autostart {
-                if let Some(window) = app.get_webview_window("main") {
-                    window.show()?;
-                    window.set_focus()?;
-                }
+            let api_usage = sessions::api_usage::ApiUsage::default();
+            tauri::async_runtime::spawn(api_usage.clone().run(
+                settings.clone(),
+                repository.clone(),
+                preview,
+                shutdown.subscribe(),
+            ));
+            let antigravity_live = sessions::live_usage::LiveUsage::default();
+            let claude_live = sessions::live_usage::LiveUsage::default();
+            let home = app.path().home_dir()?;
+            tauri::async_runtime::spawn(sessions::live_usage::poll(
+                "antigravity",
+                sessions::live_usage::provider_executable(&home, "antigravity"),
+                &["-p", "/usage", "--print-timeout", "15s"],
+                sessions::antigravity_live::parse_usage,
+                antigravity_live.clone(),
+                repository.clone(),
+                shutdown.subscribe(),
+                settings.subscribe(),
+            ));
+            tauri::async_runtime::spawn(sessions::live_usage::poll(
+                "claude",
+                sessions::live_usage::provider_executable(&home, "claude"),
+                &["-p", "/usage", "--no-session-persistence"],
+                sessions::live_usage::parse_claude,
+                claude_live.clone(),
+                repository.clone(),
+                shutdown.subscribe(),
+                settings.subscribe(),
+            ));
+            if !preview {
+                tray::build(app.handle(), monitor.clone(), sessions.clone())?;
             }
-
             // Subscribe before the monitor starts so its first completed refresh cannot
             // race past the webview event forwarder.
             let mut snapshots = monitor.subscribe();
@@ -99,6 +157,11 @@ pub fn run() {
                 monitor_task.run_with_settings(shutdown.subscribe(), settings.subscribe()),
             );
             let session_task = sessions.clone();
+            tauri::async_runtime::spawn(sessions::price_sync::run(
+                repository.clone(),
+                sessions.clone(),
+                shutdown.subscribe(),
+            ));
             tauri::async_runtime::spawn(
                 session_task.run_with_settings(shutdown.subscribe(), settings.subscribe()),
             );
@@ -120,10 +183,18 @@ pub fn run() {
                     let snapshot = snapshots.borrow().clone();
                     let _ = app_handle.emit_to("main", "dashboard://updated", snapshot.clone());
                     let _ = app_handle.emit_to(
-                        "tray-panel",
+                        if preview { "main" } else { "tray-panel" },
                         "tray://updated",
                         TrayPanelSnapshot::from(&snapshot),
                     );
+                    if preview
+                        || !notification_settings
+                            .current()
+                            .subscription_enabled("overview")
+                        || (snapshot.is_stale && snapshot.connection_error.is_none())
+                    {
+                        continue;
+                    }
                     let now = chrono::Utc::now().timestamp();
                     for event in tracker.evaluate(&snapshot, &notification_settings.current(), now)
                     {
@@ -149,15 +220,25 @@ pub fn run() {
             });
 
             app.manage(AppState {
+                api_usage,
+                antigravity_live,
+                claude_live,
+                preview,
                 monitor,
                 sessions,
                 repository,
                 settings,
                 shutdown,
             });
+            if !started_by_autostart {
+                if let Some(window) = app.get_webview_window("main") {
+                    window.show()?;
+                    window.set_focus()?;
+                }
+            }
             Ok(())
         })
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running tauri application");
 }
 

@@ -20,7 +20,7 @@ export function useDashboard() {
       .getDashboardSnapshot()
       .then(value => {
         if (active) {
-          setSnapshot(value);
+          setSnapshot(current => current && current.observedAt >= value.observedAt ? current : value);
           setError(null);
         }
       })

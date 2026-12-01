@@ -10,7 +10,7 @@ use crate::{
     error::AppError,
     sessions::{
         parser::{ParsedFile, ParsedSessionMetadata},
-        pricing::PriceCatalog,
+        pricing::{PriceCatalog, PublishedPrice},
     },
     settings::AppSettings,
 };
@@ -52,6 +52,117 @@ pub struct AccountRepository {
 }
 
 impl AccountRepository {
+    pub fn last_price_check(&self) -> Result<Option<i64>, AppError> {
+        Ok(self
+            .lock()?
+            .query_row(
+                "SELECT checked_at FROM price_sync WHERE singleton = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn save_published_prices(
+        &self,
+        now: i64,
+        prices: &[PublishedPrice],
+    ) -> Result<bool, AppError> {
+        let mut connection = self.lock()?;
+        let tx = connection.transaction()?;
+        let mut changed = false;
+        for price in prices {
+            let previous = tx.query_row(
+                "SELECT input_per_million, cached_input_per_million, output_per_million FROM model_price_versions
+                 WHERE model_pattern = ?1 AND catalog_version = 'openai-automatic' ORDER BY effective_from DESC LIMIT 1",
+                [&price.model], |row| Ok((row.get::<_, f64>(0)?, row.get::<_, f64>(1)?, row.get::<_, f64>(2)?)),
+            ).optional()?;
+            if previous == Some((price.input, price.cached, price.output)) {
+                continue;
+            }
+            tx.execute(
+                "INSERT INTO model_price_versions VALUES (?1, ?2, ?3, ?4, ?5, 'openai-automatic')",
+                params![price.model, now, price.input, price.cached, price.output],
+            )?;
+            changed = true;
+        }
+        tx.execute("INSERT INTO price_sync VALUES (1, ?1) ON CONFLICT(singleton) DO UPDATE SET checked_at=excluded.checked_at", [now])?;
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    pub fn record_provider_quota(
+        &self,
+        provider: &str,
+        group: &str,
+        point: &RateObservation,
+    ) -> Result<(), AppError> {
+        self.lock()?.execute(
+            "INSERT OR IGNORE INTO provider_quota_observations
+              (provider, model_group, window_id, resets_at, observed_at, remaining)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                provider,
+                group,
+                point.window_kind,
+                point.resets_at,
+                point.observed_at,
+                100.0 - point.used_percent
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_provider_quota(&self, provider: &str) -> Result<(), AppError> {
+        self.lock()?.execute(
+            "DELETE FROM provider_quota_observations WHERE provider = ?1",
+            [provider],
+        )?;
+        Ok(())
+    }
+
+    pub fn provider_quota_history(
+        &self,
+        provider: &str,
+        group: &str,
+        point: &RateObservation,
+    ) -> Result<Vec<RateObservation>, AppError> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(
+            "WITH samples AS (
+               SELECT observed_at, remaining,
+                      MIN(observed_at) OVER bucket AS first_at,
+                      MAX(observed_at) OVER bucket AS last_at
+               FROM provider_quota_observations
+               WHERE provider = ?1 AND model_group = ?2 AND window_id = ?3 AND resets_at = ?4
+                 AND observed_at >= ?5 AND observed_at <= ?6
+               WINDOW bucket AS (PARTITION BY observed_at / ?7)
+             )
+             SELECT observed_at, remaining FROM samples
+             WHERE observed_at = first_at OR observed_at = last_at
+             ORDER BY observed_at DESC",
+        )?;
+        let rows = statement.query_map(
+            params![
+                provider,
+                group,
+                point.window_kind,
+                point.resets_at,
+                point.observed_at - point.window_duration_mins * 60,
+                point.observed_at,
+                (point.window_duration_mins * 60 / 128).max(60),
+            ],
+            |row| {
+                Ok(RateObservation {
+                    observed_at: row.get(0)?,
+                    used_percent: 100.0 - row.get::<_, f64>(1)?,
+                    ..point.clone()
+                })
+            },
+        )?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     pub fn open(path: &Path) -> Result<Self, AppError> {
         let mut connection = Connection::open(path)?;
         connection.pragma_update(None, "journal_mode", "WAL")?;
@@ -186,6 +297,22 @@ impl AccountRepository {
             ],
         )?;
         Ok(())
+    }
+
+    pub fn last_codex_rate_limits(&self) -> Result<Option<(i64, RateLimitsResult)>, AppError> {
+        let saved = self
+            .lock()?
+            .query_row(
+                "SELECT observed_at, payload_json FROM account_rate_limit_observations
+             WHERE limit_id = 'codex' AND window_kind = 'primary'
+             ORDER BY observed_at DESC LIMIT 1",
+                [],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        saved
+            .map(|(time, payload)| Ok((time, serde_json::from_str(&payload)?)))
+            .transpose()
     }
 
     pub fn current_segment(
@@ -356,7 +483,23 @@ impl AccountRepository {
             .iter()
             .map(|(id, item)| (id.clone(), item.parent_session_id.clone()))
             .collect::<HashMap<_, _>>();
-        let catalog = PriceCatalog::built_in();
+        let mut prices = connection.prepare(
+            "SELECT model_pattern, effective_from, input_per_million, cached_input_per_million, output_per_million
+             FROM model_price_versions WHERE catalog_version = 'openai-automatic'",
+        )?;
+        let catalog = PriceCatalog::with_published(
+            prices
+                .query_map([], |row| {
+                    Ok(PublishedPrice {
+                        model: row.get(0)?,
+                        effective_from: row.get(1)?,
+                        input: row.get(2)?,
+                        cached: row.get(3)?,
+                        output: row.get(4)?,
+                    })
+                })?
+                .collect::<Result<_, _>>()?,
+        );
         let mut groups: HashMap<String, SessionAccumulator> = HashMap::new();
         let mut sessions_with_events = HashSet::new();
         let (period_start, period_end) = local_month_bounds(now)?;

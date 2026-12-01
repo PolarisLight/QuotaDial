@@ -11,33 +11,68 @@ struct PriceEntry {
 
 pub struct PriceCatalog {
     entries: &'static [PriceEntry],
+    published: Vec<PublishedPrice>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct PublishedPrice {
+    pub model: String,
+    pub effective_from: i64,
+    pub input: f64,
+    pub cached: f64,
+    pub output: f64,
 }
 
 impl PriceCatalog {
     pub fn built_in() -> Self {
         Self {
             entries: BUILT_IN_PRICES,
+            published: Vec::new(),
+        }
+    }
+
+    pub fn with_published(published: Vec<PublishedPrice>) -> Self {
+        Self {
+            published,
+            ..Self::built_in()
         }
     }
 
     pub fn estimate(&self, model: &str, occurred_at: i64, tokens: &TokenBreakdown) -> Option<f64> {
-        let entry = self
+        let cached = self
+            .published
+            .iter()
+            .filter(|entry| entry.model == model && entry.effective_from <= occurred_at)
+            .max_by_key(|entry| entry.effective_from);
+        let built_in = self
             .entries
             .iter()
             .filter(|entry| entry.model == model && entry.effective_from <= occurred_at)
-            .max_by_key(|entry| entry.effective_from)?;
+            .max_by_key(|entry| entry.effective_from);
+        let (input, cache, output) = if let Some(entry) = cached {
+            (entry.input, entry.cached, entry.output)
+        } else {
+            let entry = built_in?;
+            (
+                entry.input_per_million,
+                entry.cached_input_per_million,
+                entry.output_per_million,
+            )
+        };
         let uncached_input = (tokens.input_tokens - tokens.cached_input_tokens).max(0);
         Some(
-            uncached_input as f64 / 1_000_000.0 * entry.input_per_million
-                + tokens.cached_input_tokens as f64 / 1_000_000.0 * entry.cached_input_per_million
-                + tokens.output_tokens as f64 / 1_000_000.0 * entry.output_per_million,
+            (uncached_input as f64 * input
+                + tokens.cached_input_tokens as f64 * cache
+                + tokens.output_tokens as f64 * output)
+                / 1_000_000.0,
         )
     }
 }
 
-// Catalog version: 2026-07-29.
+// Catalog uses standard short-context API rates.
 // Sources:
 // https://developers.openai.com/api/docs/pricing
+// https://developers.openai.com/api/docs/models/gpt-6.2-sol
 // https://developers.openai.com/api/docs/models/gpt-5.6-sol
 // https://developers.openai.com/api/docs/models/gpt-5.6-terra
 // https://developers.openai.com/api/docs/models/gpt-5.6-luna
@@ -46,6 +81,13 @@ impl PriceCatalog {
 // https://developers.openai.com/api/docs/models/gpt-5.2
 // https://developers.openai.com/api/docs/models/gpt-5-codex
 const BUILT_IN_PRICES: &[PriceEntry] = &[
+    PriceEntry {
+        model: "gpt-6.2-sol",
+        effective_from: 0,
+        input_per_million: 2.0,
+        cached_input_per_million: 0.10,
+        output_per_million: 10.0,
+    },
     PriceEntry {
         model: "gpt-5.5",
         effective_from: 0,
@@ -122,6 +164,20 @@ const BUILT_IN_PRICES: &[PriceEntry] = &[
 mod tests {
     use super::*;
     use crate::domain::session::TokenBreakdown;
+
+    #[test]
+    fn prices_gpt_6_2_sol_with_its_cached_input_rate() {
+        let tokens = TokenBreakdown {
+            input_tokens: 200_000,
+            cached_input_tokens: 100_000,
+            output_tokens: 100_000,
+            ..Default::default()
+        };
+        let cost = PriceCatalog::built_in()
+            .estimate("gpt-6.2-sol", 1_796_170_000, &tokens)
+            .unwrap();
+        assert!((cost - 1.21).abs() < 1e-9);
+    }
 
     #[test]
     fn prices_input_cached_input_and_output_separately() {

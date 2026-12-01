@@ -183,9 +183,9 @@ const previewTraySnapshot: TrayPanelSnapshot = {
 
 function isWebPreview() {
   return (
-    import.meta.env.DEV &&
     typeof window !== "undefined" &&
-    !("__TAURI_INTERNALS__" in window)
+    (new URLSearchParams(window.location.search).has("preview") ||
+      (import.meta.env.DEV && !("__TAURI_INTERNALS__" in window)))
   );
 }
 
@@ -249,7 +249,7 @@ export const backend = {
     return invoke<AppSettings>("save_app_settings", { settings });
   },
   getAppVersion: () => {
-    if (isWebPreview()) return Promise.resolve("0.1.2");
+    if (isWebPreview()) return Promise.resolve("0.1.3");
     return import("@tauri-apps/api/app").then(module => module.getVersion());
   },
   onDashboardUpdated: (
@@ -281,6 +281,10 @@ export const backend = {
   onOpenSettings: (handler: () => void): Promise<UnlistenFn> => {
     if (isWebPreview()) return Promise.resolve(() => undefined);
     return listen("dashboard://open-settings", handler);
+  },
+  onOpenProvider: (handler: (id: string) => void): Promise<UnlistenFn> => {
+    if (isWebPreview()) return Promise.resolve(() => undefined);
+    return listen<string>("dashboard://provider", event => handler(event.payload));
   },
   openDashboard: (destination?: "settings") => {
     if (isWebPreview()) return Promise.resolve();

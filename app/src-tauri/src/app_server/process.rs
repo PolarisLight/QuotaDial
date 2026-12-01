@@ -78,7 +78,7 @@ pub async fn spawn_codex_app_server() -> Result<(RpcPeer, Child), AppError> {
     )))
 }
 
-fn codex_candidates() -> Vec<OsString> {
+pub(crate) fn codex_candidates() -> Vec<OsString> {
     let mut candidates = Vec::new();
     if let Some(path) = std::env::var_os("QUOTADIAL_CODEX_PATH") {
         push_unique(&mut candidates, path);
