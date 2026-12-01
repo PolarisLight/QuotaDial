@@ -1,0 +1,116 @@
+.subscription-matrix {
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+  overflow: hidden;
+}
+.subscription-columns, .subscription-row {
+  display: grid;
+  grid-template-columns: 1.35fr 1fr 1fr 1.05fr 20px;
+  gap: 14px;
+  align-items: center;
+  width: 100%;
+  text-align: left;
+}
+.subscription-columns { padding: 11px 18px; color: var(--muted); font-size: 12px; background: var(--window); }
+.subscription-row { border: 0; border-top: 1px solid var(--line); padding: 14px 18px; color: var(--text); background: transparent; cursor: pointer; }
+.subscription-row:hover { background: var(--accent-soft); }
+.subscription-row:focus-visible { outline-offset: -3px; }
+.subscription-row > svg { color: var(--muted); }
+.subscription-name { display: flex; gap: 11px; align-items: center; min-width: 0; }
+.subscription-name strong, .subscription-observation strong { font-size: 14px; }
+.subscription-window > strong { display: block; font-size: 23px; line-height: 1.04; font-variant-numeric: tabular-nums; }
+.subscription-name small, .subscription-window small, .subscription-observation small { display: block; margin-top: 4px; min-height: 1em; }
+.subscription-matrix small, .source-note { color: var(--muted); font-size: 11px; line-height: 1.15; }
+.subscription-matrix .source-stale { color: var(--warning); }
+.provider-dial {
+  --outer-color: var(--success);
+  width: 37px; aspect-ratio: 1; flex: 0 0 auto; border-radius: 50%; position: relative;
+  background:
+    radial-gradient(circle, var(--surface) 52%, transparent 55%),
+    conic-gradient(var(--outer-color) var(--quota-remaining), var(--line-strong) 0);
+}
+.provider-dial.short { --outer-color: var(--accent); }
+.provider-dial.dual::before {
+  content: ""; position: absolute; inset: 13%; border-radius: inherit;
+  background:
+    radial-gradient(circle, var(--surface) 51%, transparent 55%),
+    conic-gradient(var(--accent) var(--short-remaining), var(--line-strong) 0);
+}
+.model-summary, .recent-subscription-usage { margin-top: 16px; border: 1px solid var(--line); border-radius: var(--radius-panel); padding: 13px 17px; background: var(--surface); }
+.model-summary header { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.model-summary header span { color: var(--muted); font-size: 11px; }
+.model-summary ul { list-style: none; margin: 5px 0 0; padding: 0; }
+.model-summary li { display: grid; grid-template-columns: minmax(0, 1fr) 114px 114px; gap: 9px; padding: 5px 0; border-top: 1px solid var(--line); font-size: 12px; }
+.model-summary li strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 560; }
+.model-summary li span { text-align: right; font-variant-numeric: tabular-nums; }
+.model-window { display: flex; justify-content: flex-end; align-items: baseline; gap: 5px; white-space: nowrap; }
+.model-window small { color: var(--muted); font-size: .9em; }
+.recent-subscription-usage > div { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 10px; }
+.recent-subscription-usage h3 { margin: 0 0 6px; font-size: 13px; font-weight: 580; }
+.recent-subscription-usage strong { font-size: 17px; font-variant-numeric: tabular-nums; }
+.recent-subscription-usage small, .recent-subscription-usage span { color: var(--muted); font-size: 11px; }
+.recent-subscription-usage strong + small { margin-left: 7px; }
+.subscriptions-header a, .flyout-footer a { color: var(--accent); }
+
+.subscriptions-flyout {
+  width: min(402px, calc(100% - 12px));
+  margin: 6px auto;
+  padding: 11px 12px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 15px;
+  background: var(--surface-raised);
+  color: var(--text);
+}
+.flyout-native { width: min(408px, calc(100% - 12px)); }
+.flyout-header, .flyout-brand, .flyout-footer, .provider-tools { display: flex; align-items: center; gap: 6px; }
+.flyout-header, .flyout-footer { justify-content: space-between; }
+.flyout-header { margin-bottom: 7px; }
+.flyout-brand { gap: 7px; font-size: 14px; }
+.flyout-brand .brand-mark { width: 26px; height: 26px; border-radius: 7px; box-shadow: none; }
+.flyout-brand .brand-mark svg { width: 25px; height: 25px; }
+.subscriptions-flyout .subscription-matrix { border-radius: 9px; }
+.subscriptions-flyout .subscription-columns, .subscriptions-flyout .subscription-row {
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, .9fr) minmax(0, .9fr) 13px;
+  gap: 6px; padding: 6px 9px;
+}
+.subscriptions-flyout .subscription-columns { font-size: 10px; }
+.subscriptions-flyout .subscription-row { min-height: 47px; }
+.subscriptions-flyout .provider-dial { width: 29px; }
+.subscriptions-flyout .subscription-name { gap: 6px; }
+.subscriptions-flyout .subscription-name strong { font-size: 11px; }
+.subscriptions-flyout .subscription-window > strong { font-size: 15px; }
+.subscriptions-flyout .subscription-matrix small { font-size: 9px; white-space: nowrap; }
+.subscriptions-flyout .model-summary { margin-top: 7px; padding: 7px 9px 3px; border-radius: 9px; }
+.subscriptions-flyout .model-summary h2 { font-size: 11px; }
+.subscriptions-flyout .model-summary header span { font-size: 9px; }
+.subscriptions-flyout .model-summary li { padding: 4px 0; font-size: 10px; }
+.subscriptions-flyout .model-summary li { grid-template-columns: minmax(0, 1fr) 94px 94px; }
+.subscriptions-flyout .model-summary > small { color: var(--muted); font-size: 9px; }
+.flyout-footer { min-height: 23px; margin-top: 5px; color: var(--muted); font-size: 10px; }
+.provider-tool-button { display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; }
+.provider-tool-button:hover { background: var(--accent-soft); color: var(--text); }
+.provider-detail-back { margin-bottom: 14px; padding: 4px 0; border: 0; background: transparent; color: var(--accent); cursor: pointer; }
+.provider-detail-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 14px; }
+.provider-detail-controls:empty { display: none; }
+.provider-detail-controls label, .provider-detail-controls [role="group"] { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; }
+.provider-detail-controls button { border: 1px solid var(--line-strong); border-radius: var(--radius-control); background: var(--surface); padding: 5px 8px; color: var(--text); cursor: pointer; }
+.provider-detail-controls button[aria-pressed="true"] { background: var(--accent-soft); }
+.provider-detail-controls input { max-width: 100%; }
+.provider-detail-controls summary { font-size: 13px; cursor: pointer; }
+.provider-model-groups { display: grid; width: 100%; grid-template-columns: repeat(auto-fit, minmax(min(100%, 235px), 1fr)); gap: 10px; }
+.provider-model-group { padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-panel); }
+.provider-model-group h2 { margin: 0 0 8px; font-size: 14px; }
+.provider-model-group [role="group"] button { display: flex; flex: 1; align-items: baseline; justify-content: space-between; gap: 8px; white-space: nowrap; }
+.external-usage-note { margin: 12px 0; color: var(--muted); font-size: 12px; }
+.external-session-note { margin-top: 16px; padding: 16px 20px; }
+.external-session-note p { margin: 6px 0 0; color: var(--muted); font-size: 12px; }
+
+@media (max-width: 740px) {
+  .subscriptions-home .subscription-columns, .subscriptions-home .subscription-row { grid-template-columns: minmax(0, 1.2fr) 1fr 1fr 14px; gap: 6px; padding-inline: 9px; }
+  .subscriptions-home .subscription-columns span:nth-child(4), .subscriptions-home .subscription-observation { display: none; }
+  .subscriptions-home .subscription-name { gap: 6px; }
+  .subscriptions-home .subscription-name strong { font-size: 11px; }
+  .subscriptions-home .provider-dial { width: 24px; }
+  .subscriptions-home .recent-subscription-usage > div { grid-template-columns: 1fr; }
+}

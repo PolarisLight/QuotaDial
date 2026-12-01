@@ -2857,7 +2857,7 @@ dependencies = [
 
 [[package]]
 name = "quotadial"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "async-trait",
  "blake3",
@@ -2878,6 +2878,7 @@ dependencies = [
  "tiny-skia",
  "tokio",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

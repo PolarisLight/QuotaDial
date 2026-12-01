@@ -3,6 +3,14 @@ import { describe, expect, test, vi } from "vitest";
 import { AppSidebar } from "./AppSidebar";
 
 describe("AppSidebar", () => {
+  test("switches software in the main navigation", () => {
+    const onNavigate = vi.fn();
+    render(<AppSidebar destination="claude" version="0.1.0" onNavigate={onNavigate} multiProvider />);
+    expect(screen.getByRole("button", { name: "Claude Code" })).toHaveAttribute("aria-current", "page");
+    fireEvent.click(screen.getByRole("button", { name: "Antigravity" }));
+    expect(onNavigate).toHaveBeenCalledWith("antigravity");
+  });
+
   test("opens settings and shows version plus yetform copyright", () => {
     const onNavigate = vi.fn();
     render(

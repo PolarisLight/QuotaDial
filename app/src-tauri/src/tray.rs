@@ -49,9 +49,9 @@ fn uses_native_menu_bar() -> bool {
 }
 
 fn opens_panel_from_tray(button: MouseButton, state: MouseButtonState) -> bool {
-    !uses_native_menu_bar()
-        && state == MouseButtonState::Up
-        && matches!(button, MouseButton::Left | MouseButton::Right)
+    state == MouseButtonState::Up
+        && (button == MouseButton::Left
+            || (!uses_native_menu_bar() && button == MouseButton::Right))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -250,7 +250,7 @@ pub fn build(
         .icon_as_template(initial_as_template)
         .tooltip("QuotaDial")
         .title(tray_title(None, false))
-        .show_menu_on_left_click(uses_native_menu_bar());
+        .show_menu_on_left_click(false);
     let tray_builder = if uses_native_menu_bar() {
         tray_builder.menu(&menu)
     } else {
@@ -391,7 +391,7 @@ fn toggle_tray_panel(app: &AppHandle, click: PhysicalPosition<f64>, monitor: &Ac
         return;
     }
 
-    let size = window.outer_size().unwrap_or_else(|_| (360, 496).into());
+    let size = window.outer_size().unwrap_or_else(|_| (420, 388).into());
     let selected_monitor = window.available_monitors().ok().and_then(|monitors| {
         monitors.into_iter().find(|monitor| {
             let origin = monitor.position();
@@ -615,12 +615,12 @@ mod tests {
     }
 
     #[test]
-    fn windows_left_and_right_click_open_the_same_panel() {
+    fn left_click_opens_the_panel_and_right_click_keeps_the_macos_menu() {
         let expected = !cfg!(target_os = "macos");
-        assert_eq!(
-            opens_panel_from_tray(MouseButton::Left, MouseButtonState::Up),
-            expected
-        );
+        assert!(opens_panel_from_tray(
+            MouseButton::Left,
+            MouseButtonState::Up
+        ));
         assert_eq!(
             opens_panel_from_tray(MouseButton::Right, MouseButtonState::Up),
             expected
@@ -639,12 +639,12 @@ mod tests {
     fn positions_windows_flyout_above_and_inside_the_work_area() {
         let position = tray_panel_position(
             PhysicalPosition::new(1_880.0, 1_060.0),
-            (360, 496),
+            (420, 388),
             (0, 0),
             (1_920, 1_080),
         );
-        assert_eq!(position.x, 1_550);
-        assert_eq!(position.y, 552);
+        assert_eq!(position.x, 1_490);
+        assert_eq!(position.y, 660);
     }
 
     #[test]

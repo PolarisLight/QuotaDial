@@ -92,6 +92,18 @@ describe("UsageQuotaChart", () => {
     expect(screen.getByText("正在积累额度样本")).toBeVisible();
   });
 
+  test("shows an external observation immediately and draws a real line once two samples exist", () => {
+    const first = { observedAt: start + 3600, remainingPercent: 89 };
+    const second = { observedAt: start + 3660, remainingPercent: 89 };
+    const { rerender } = render(<UsageQuotaChart buckets={buckets} history={[first]} pace={null} quota={quota} observedOnly />);
+    expect(screen.getByRole("button", { name: /剩余额度 89.0%/ })).toBeVisible();
+    expect(screen.queryByTestId("remaining-quota-line")).toBeNull();
+    rerender(<UsageQuotaChart buckets={buckets} history={[first, second]} pace={null} quota={quota} observedOnly />);
+    fireEvent.click(screen.getByRole("button", { name: "放大额度曲线" }));
+    expect(screen.getByTestId("remaining-quota-line")).toBeVisible();
+    expect(screen.getByRole("button", { name: "返回完整周期" })).toBeVisible();
+  });
+
   test("shows only the exact Token value when a bar is hovered or focused", () => {
     render(
       <UsageQuotaChart

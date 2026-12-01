@@ -1,15 +1,19 @@
-import { ArrowLeft, Bell, Monitor, Power, Timer } from "@phosphor-icons/react";
+import { ArrowLeft, Bell, ChartDonut, Monitor, Power, Timer } from "@phosphor-icons/react";
 import { useEffect, useRef, useState } from "react";
-import type { AppSettings } from "../types/settings";
+import { invoke } from "@tauri-apps/api/core";
+import type { AppSettings, CustomSubscription, SubscriptionConnector } from "../types/settings";
+import { quotaWindows, subscriptionPresets, subscriptions } from "../lib/subscriptions";
 
 export function SettingsPage({
   settings,
   onSave,
   onBack,
+  manageSubscriptions = false,
 }: {
   settings: AppSettings;
   onSave: (settings: AppSettings) => Promise<void>;
   onBack: () => void;
+  manageSubscriptions?: boolean;
 }) {
   const [draft, setDraft] = useState(settings);
   const [message, setMessage] = useState<string | null>(null);
@@ -96,9 +100,10 @@ export function SettingsPage({
         </button>
         <span className="eyebrow">QuotaDial</span>
         <h1>设置</h1>
-        <p>控制显示方式、刷新频率与系统通知。</p>
+        <p>管理订阅连接、刷新频率和系统通知。</p>
       </header>
 
+      {manageSubscriptions && <SubscriptionSettings settings={draft} onChange={patch} />}
       <SettingsSection icon={<Monitor size={19} />} title="外观与额度">
         <SettingRow label="外观">
           <select
@@ -223,6 +228,144 @@ export function SettingsPage({
       )}
     </div>
   );
+}
+
+function SubscriptionSettings({ settings, onChange }: {
+  settings: AppSettings;
+  onChange: <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => void;
+}) {
+  const [statuses, setStatuses] = useState<Record<string, string>>({});
+  const [loginMessage, setLoginMessage] = useState("");
+  const [form, setForm] = useState<{ id?: string; connector?: SubscriptionConnector; name: string; window: CustomSubscription["window"]; remaining: string }>();
+  const [keyEntry, setKeyEntry] = useState<string>();
+  const [apiKey, setApiKey] = useState("");
+  const [connecting, setConnecting] = useState(false);
+  const formPreset = form?.connector ? subscriptionPresets[form.connector] : undefined;
+  const disabled = settings.disabledSubscriptions ?? [];
+  const custom = settings.customSubscriptions ?? [];
+  const native = "__TAURI_INTERNALS__" in window;
+
+  useEffect(() => {
+    if (!native) return;
+    let active = true;
+    const refresh = () => {
+      void invoke<Record<string, string>>("subscription_statuses").then(value => {
+        if (active) setStatuses(value);
+      }).catch(() => {
+        if (active) setStatuses({});
+      });
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 5000);
+    window.addEventListener("focus", refresh);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [native]);
+
+  return <SettingsSection icon={<ChartDonut size={19} />} title="订阅管理">
+    {subscriptions.map(({ id, name, source, icon: Icon }) => {
+      const removed = disabled.includes(id);
+      return <div key={id} className="setting-row subscription-setting-row">
+        <div className="subscription-setting-name"><Icon size={19} />
+          <div><strong>{name}</strong><small>{source} · {removed ? "已移除" : statuses[id] ?? (native ? "正在检查" : "未连接")}</small></div>
+        </div>
+        <div className="subscription-setting-actions">
+          {!removed && <button type="button" aria-label={`管理 ${name} 登录`} disabled={!native} onClick={() => {
+            void invoke("open_subscription_login", { provider: id })
+              .then(() => setLoginMessage(`${name} 登录窗口已打开。完成后额度会自动更新。`))
+              .catch(error => setLoginMessage(String(error)));
+          }}>登录管理</button>}
+          <button type="button" aria-label={`${removed ? "添加" : "移除"} ${name}`} onClick={() => onChange(
+            "disabledSubscriptions", removed ? disabled.filter(value => value !== id) : [...disabled, id],
+          )}>{removed ? "添加" : "移除"}</button>
+        </div>
+      </div>;
+    })}
+    {custom.map(entry => {
+      const preset = entry.connector ? subscriptionPresets[entry.connector] : undefined;
+      return <div className="setting-row subscription-setting-row" key={entry.id}>
+        <div className="subscription-setting-name"><ChartDonut size={19} />
+          <div><strong>{entry.name}</strong><small>{preset?.api
+            ? statuses[entry.id] ?? "待连接 API Key"
+            : `${quotaWindows[entry.window].label} · ${entry.remaining === null ? "待填写额度" : `剩余 ${entry.remaining}% · 手动更新`}`}</small></div>
+        </div>
+        <div className="subscription-setting-actions">
+          {preset && <a href={preset.consoleUrl} target="_blank" rel="noreferrer">控制台</a>}
+          {preset?.api && <button type="button" disabled={!native || connecting} onClick={() => {
+            setKeyEntry(entry.id); setApiKey(""); setLoginMessage("");
+          }}>连接 API Key</button>}
+          <button type="button" aria-label={`编辑 ${entry.name}`} onClick={() => setForm({
+            id: entry.id, connector: entry.connector ?? undefined, name: entry.name, window: entry.window, remaining: entry.remaining?.toString() ?? "",
+          })}>编辑</button>
+          <button type="button" aria-label={`移除 ${entry.name}`} onClick={() => {
+            if (form?.id === entry.id) setForm(undefined);
+            if (keyEntry === entry.id) { setKeyEntry(undefined); setApiKey(""); }
+            onChange("customSubscriptions", custom.filter(value => value.id !== entry.id));
+          }}>移除</button>
+        </div>
+      </div>;
+    })}
+    {keyEntry && <form className="setting-row subscription-setting-form" onSubmit={event => {
+      event.preventDefault();
+      if (connecting || !apiKey.trim()) return;
+      setConnecting(true);
+      setLoginMessage("");
+      void invoke("connect_subscription_api_key", { id: keyEntry, apiKey })
+        .then(() => {
+          setStatuses(previous => ({ ...previous, [keyEntry]: "已连接" }));
+          setKeyEntry(undefined);
+          setLoginMessage("API Key 已验证并保存。");
+        })
+        .catch(error => setLoginMessage(String(error)))
+        .finally(() => { setApiKey(""); setConnecting(false); });
+    }}>
+      <span>{custom.find(entry => entry.id === keyEntry)?.name}</span>
+      <input aria-label="API Key" type="password" autoComplete="off" spellCheck={false} required
+        maxLength={1024} value={apiKey} onChange={event => setApiKey(event.target.value)} placeholder="粘贴 API Key" disabled={connecting} />
+      <div className="subscription-setting-actions"><button type="submit" disabled={connecting}>验证并保存</button>
+        <button type="button" disabled={connecting} onClick={() => { setKeyEntry(undefined); setApiKey(""); }}>取消</button></div>
+    </form>}
+    {form ? <form className="setting-row subscription-setting-form" onSubmit={event => {
+      event.preventDefault();
+      const name = form.name.trim();
+      if (!name) return;
+      const entry: CustomSubscription = {
+        id: form.id ?? `custom-${crypto.randomUUID()}`, name, window: form.window, connector: form.connector,
+        remaining: form.remaining === "" ? null : Number(form.remaining),
+        updatedAt: form.remaining === "" ? null : Date.now(),
+      };
+      onChange("customSubscriptions", form.id ? custom.map(value => value.id === form.id ? entry : value) : [...custom, entry]);
+      setForm(undefined);
+    }}>
+      {!form.id && <select aria-label="订阅来源" value={form.connector ?? ""} onChange={event => {
+        const connector = event.target.value as SubscriptionConnector | "";
+        const preset = connector ? subscriptionPresets[connector] : undefined;
+        setForm({ connector: connector || undefined, name: preset?.name ?? "", window: preset?.windows[0] ?? "monthly", remaining: "" });
+      }}>
+        <option value="">自定义 · 手动额度</option>
+        {Object.entries(subscriptionPresets).map(([id, preset]) => <option key={id} value={id}>{preset.name}</option>)}
+      </select>}
+      <input aria-label="订阅名称" placeholder="订阅名称" maxLength={40} required value={form.name}
+        onChange={event => setForm({ ...form, name: event.target.value })} />
+      {!formPreset?.api && <><select aria-label="额度周期" value={form.window}
+        onChange={event => setForm({ ...form, window: event.target.value as CustomSubscription["window"] })}>
+        {Object.entries(quotaWindows).map(([id, window]) => <option key={id} value={id}>{window.label}</option>)}
+      </select>
+      <input aria-label="剩余额度百分比" placeholder="剩余 %（选填）" type="number" min={0} max={100} step="any"
+        value={form.remaining} onChange={event => setForm({ ...form, remaining: event.target.value })} /></>}
+      <div className="subscription-setting-actions"><button type="submit">保存订阅</button>
+        <button type="button" onClick={() => setForm(undefined)}>取消</button></div>
+    </form> : <div className="setting-row subscription-setting-row">
+      <span>添加 API 余额、套餐额度或手动订阅</span>
+      <div className="subscription-setting-actions">
+        <button type="button" onClick={() => setForm({ name: "", window: "monthly", remaining: "" })}>添加订阅</button>
+      </div>
+    </div>}
+    {loginMessage && <div className="setting-row" role="status">{loginMessage}</div>}
+  </SettingsSection>;
 }
 
 function SettingsSection({

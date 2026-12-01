@@ -6,13 +6,14 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export function useTraySnapshot() {
+export function useTraySnapshot(enabled = true) {
   const [snapshot, setSnapshot] = useState<TrayPanelSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!enabled) return;
     let active = true;
     let unlisten: (() => void) | undefined;
 
@@ -63,7 +64,7 @@ export function useTraySnapshot() {
       document.removeEventListener("visibilitychange", syncWhenVisible);
       unlisten?.();
     };
-  }, []);
+  }, [enabled]);
 
   const refresh = useCallback(async () => {
     setRefreshing(true);

@@ -1,6 +1,6 @@
 [package]
 name = "quotadial"
-version = "0.1.2"
+version = "0.1.3"
 description = "Cross-platform Codex and Claude usage quota dashboard"
 authors = ["yetform"]
 repository = "https://github.com/PolarisLight/QuotaDial"
@@ -35,6 +35,9 @@ blake3 = "1.8.5"
 dirs = "6.0.0"
 notify = "8.2.0"
 tiny-skia = "0.11"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Credentials", "Win32_System_Threading"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"

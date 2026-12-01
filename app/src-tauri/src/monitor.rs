@@ -174,7 +174,18 @@ impl AccountMonitor {
         clock: Arc<dyn Clock>,
         sessions: Arc<SessionService>,
     ) -> Self {
-        let (snapshot, _) = watch::channel(DashboardSnapshot::default());
+        let mut initial = DashboardSnapshot::default();
+        if let Ok(Some((observed_at, rate_limits))) = repository.last_codex_rate_limits() {
+            let now = clock.now();
+            let (primary, mut other) = quota_views(&rate_limits);
+            other.retain(|quota| quota.resets_at > now);
+            initial.primary_quota = primary.filter(|quota| quota.resets_at > now);
+            if initial.primary_quota.is_some() || !other.is_empty() {
+                initial.observed_at = observed_at;
+                initial.other_quotas = other;
+            }
+        }
+        let (snapshot, _) = watch::channel(initial);
         Self {
             source,
             repository,
@@ -194,9 +205,8 @@ impl AccountMonitor {
     }
 
     pub fn apply_local_sessions(&self, local_sessions: crate::domain::session::LocalSessionView) {
-        let mut snapshot = self.snapshot();
-        snapshot.local_sessions = local_sessions;
-        self.snapshot.send_replace(snapshot);
+        self.snapshot
+            .send_modify(|snapshot| snapshot.local_sessions = local_sessions);
     }
 
     pub async fn refresh(&self) -> Result<DashboardSnapshot, AppError> {
@@ -205,11 +215,11 @@ impl AccountMonitor {
         let (rate_limits, raw_rate_limits) = match self.source.read_rate_limits().await {
             Ok(value) => value,
             Err(error) => {
-                let mut snapshot = self.snapshot();
-                snapshot.connection_error = Some(error.to_string());
-                snapshot.is_stale =
-                    snapshot.observed_at == 0 || now - snapshot.observed_at >= STALE_AFTER_SECONDS;
-                self.snapshot.send_replace(snapshot);
+                self.snapshot.send_modify(|snapshot| {
+                    snapshot.connection_error = Some(error.to_string());
+                    snapshot.is_stale |= snapshot.observed_at == 0
+                        || now - snapshot.observed_at >= STALE_AFTER_SECONDS;
+                });
                 return Err(error);
             }
         };
@@ -233,6 +243,17 @@ impl AccountMonitor {
             })
             .unwrap_or_default();
 
+        self.snapshot.send_modify(|snapshot| {
+            snapshot.observed_at = now;
+            snapshot.is_stale = false;
+            snapshot.connection_error = None;
+            snapshot.primary_quota = primary_quota;
+            snapshot.other_quotas = other_quotas;
+            snapshot.forecast = forecast;
+            snapshot.quota_history = trend.history;
+            snapshot.quota_pace = trend.pace;
+        });
+
         let (account_usage, account_usage_error) = match self.source.read_account_usage().await {
             Ok((usage, raw_usage)) => {
                 self.repository
@@ -242,21 +263,13 @@ impl AccountMonitor {
             Err(error) => (None, Some(error.to_string())),
         };
 
-        let snapshot = DashboardSnapshot {
-            observed_at: now,
-            is_stale: false,
-            connection_error: None,
-            account_usage_error,
-            primary_quota,
-            other_quotas,
-            account_usage,
-            forecast,
-            quota_history: trend.history,
-            quota_pace: trend.pace,
-            local_sessions: self.sessions.snapshot(),
-        };
-        self.snapshot.send_replace(snapshot.clone());
-        Ok(snapshot)
+        let local_sessions = self.sessions.snapshot();
+        self.snapshot.send_modify(|snapshot| {
+            snapshot.account_usage = account_usage;
+            snapshot.account_usage_error = account_usage_error;
+            snapshot.local_sessions = local_sessions;
+        });
+        Ok(self.snapshot())
     }
 
     pub async fn run(self: Arc<Self>, shutdown: watch::Receiver<bool>) {
@@ -274,24 +287,30 @@ impl AccountMonitor {
         mut settings: watch::Receiver<crate::settings::AppSettings>,
     ) {
         let mut notifications = self.source.subscribe();
-        let _ = self.refresh().await;
+        let mut enabled = settings.borrow().subscription_enabled("overview");
+        if enabled {
+            let _ = self.refresh().await;
+        }
 
         loop {
             let delay = tokio::time::sleep(settings.borrow().account_refresh_duration());
             tokio::pin!(delay);
             tokio::select! {
                 _ = &mut delay => {
-                    let _ = self.refresh().await;
+                    if enabled { let _ = self.refresh().await; }
                 }
                 changed = settings.changed() => {
                     if changed.is_err() {
                         break;
                     }
+                    let next = settings.borrow().subscription_enabled("overview");
+                    if next && !enabled { let _ = self.refresh().await; }
+                    enabled = next;
                 }
                 notification = notifications.recv() => {
                     match notification {
                         Ok(item) if item.method == "account/rateLimits/updated" => {
-                            let _ = self.refresh().await;
+                            if enabled { let _ = self.refresh().await; }
                         }
                         Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
                         Err(broadcast::error::RecvError::Closed) => break,
@@ -394,6 +413,7 @@ mod tests {
         usage_reads: AtomicUsize,
         fail_rate: AtomicBool,
         fail_usage: AtomicBool,
+        usage_gate: Option<Arc<tokio::sync::Semaphore>>,
         notifications: broadcast::Sender<RpcNotification>,
     }
 
@@ -405,6 +425,7 @@ mod tests {
                 usage_reads: AtomicUsize::new(0),
                 fail_rate: AtomicBool::new(false),
                 fail_usage: AtomicBool::new(false),
+                usage_gate: None,
                 notifications,
             }
         }
@@ -448,6 +469,9 @@ mod tests {
             &self,
         ) -> Result<(AccountUsageResult, serde_json::Value), AppError> {
             self.usage_reads.fetch_add(1, Ordering::SeqCst);
+            if let Some(gate) = &self.usage_gate {
+                gate.acquire().await.unwrap().forget();
+            }
             if self.fail_usage.load(Ordering::SeqCst) {
                 return Err(AppError::Unavailable("usage unavailable".into()));
             }
@@ -506,6 +530,59 @@ mod tests {
             snapshot.account_usage.unwrap().daily_usage_buckets[0].tokens,
             3_000
         );
+    }
+
+    #[tokio::test]
+    async fn publishes_quota_while_token_request_is_still_waiting() {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let mut source = FakeSource::new();
+        source.usage_gate = Some(gate.clone());
+        let monitor = monitor(Arc::new(source), Arc::new(FakeClock(AtomicI64::new(1_000))));
+        let mut updates = monitor.subscribe();
+        let refresh = tokio::spawn(async move { monitor.refresh().await.unwrap() });
+
+        tokio::time::timeout(Duration::from_secs(1), updates.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            updates
+                .borrow()
+                .primary_quota
+                .as_ref()
+                .unwrap()
+                .remaining_percent,
+            82.0
+        );
+        assert!(updates.borrow().account_usage.is_none());
+        gate.add_permits(1);
+        assert!(refresh.await.unwrap().account_usage.is_some());
+    }
+
+    #[tokio::test]
+    async fn starts_with_last_saved_quota_only_if_its_window_is_still_active() {
+        let repository = Arc::new(AccountRepository::open_in_memory().unwrap());
+        let source = Arc::new(FakeSource::new());
+        let (limits, raw) = source.read_rate_limits().await.unwrap();
+        repository.insert_rate_limits(1_000, &limits, &raw).unwrap();
+
+        let cached = AccountMonitor::new_with_clock(
+            source.clone(),
+            repository.clone(),
+            Arc::new(FakeClock(AtomicI64::new(1_100))),
+        )
+        .snapshot();
+        assert!(cached.is_stale);
+        assert_eq!(cached.observed_at, 1_000);
+        assert!(cached.primary_quota.is_some());
+
+        let expired = AccountMonitor::new_with_clock(
+            source,
+            repository,
+            Arc::new(FakeClock(AtomicI64::new(200_000))),
+        )
+        .snapshot();
+        assert!(expired.primary_quota.is_none());
     }
 
     #[tokio::test]

@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/PolarisLight/QuotaDial/releases/tag/v0.1.2"><img src="https://img.shields.io/badge/release-v0.1.2-72D6A7?style=flat-square&labelColor=15382E" alt="Release v0.1.2"></a>
+  <a href="https://github.com/PolarisLight/QuotaDial/releases/tag/v0.1.3"><img src="https://img.shields.io/badge/release-v0.1.3-72D6A7?style=flat-square&labelColor=15382E" alt="Release v0.1.3"></a>
   <a href="https://polarislight.github.io/QuotaDial/zh-CN/"><img src="https://img.shields.io/badge/website-QuotaDial-72D6A7?style=flat-square&labelColor=15382E" alt="QuotaDial 项目主页"></a>
   <img src="https://img.shields.io/badge/macOS-Apple%20Silicon-F5F3EA?style=flat-square&labelColor=15382E" alt="macOS Apple Silicon">
   <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-8FA7FF?style=flat-square&labelColor=15382E" alt="Windows 10 / 11">
@@ -45,7 +45,7 @@ QuotaDial 会明确区分这些数据边界：不会用本地会话 Token 反推
 
 ## 下载
 
-[**下载 QuotaDial v0.1.2（Windows 10/11 x64）→**](https://github.com/PolarisLight/QuotaDial/releases/download/v0.1.2/QuotaDial_0.1.2_windows_x64_setup.exe)
+[**下载 QuotaDial v0.1.3（Windows 10/11 x64）→**](https://github.com/PolarisLight/QuotaDial/releases/download/v0.1.3/QuotaDial_0.1.3_windows_x64_setup.exe)
 
 [**下载 QuotaDial v0.1.2（Apple Silicon macOS）→**](https://github.com/PolarisLight/QuotaDial/releases/download/v0.1.2/QuotaDial_0.1.2_aarch64.dmg)
 

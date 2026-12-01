@@ -19,8 +19,8 @@ export function summarizeMonthlyValue(
   const hasUnpricedTokens = summary.unpricedTokens > 0;
   if (summary.equivalentCostUsd === null) {
     return {
-      value: "费用待定",
-      note: "本月模型尚未定价",
+      value: hasUnpricedTokens ? "费用待定" : "—",
+      note: hasUnpricedTokens ? "本月有用量，模型价格未匹配" : "本月暂无本机 Token 记录",
       roi: "—",
       roiNote: `按 US$${monthlySubscriptionUsd.toFixed(2)}/月`,
     };

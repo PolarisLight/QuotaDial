@@ -21,6 +21,8 @@ import type {
 
 interface SessionDetailsProps {
   view: LocalSessionView;
+  showTitles?: boolean;
+  onRescan?: () => Promise<void>;
 }
 
 const compactNumber = new Intl.NumberFormat("zh-CN", {
@@ -60,7 +62,7 @@ function modelLabel(group: SessionProjectGroup) {
   return `${group.models.length} 个模型`;
 }
 
-export function SessionDetails({ view }: SessionDetailsProps) {
+export function SessionDetails({ view, showTitles = false, onRescan }: SessionDetailsProps) {
   const [expandedProject, setExpandedProject] = useState<string | null>(null);
   const [rescanning, setRescanning] = useState(false);
   const [sort, setSort] = useState<SessionSort>("recent");
@@ -76,7 +78,8 @@ export function SessionDetails({ view }: SessionDetailsProps) {
   const rescan = async () => {
     setRescanning(true);
     try {
-      await backend.rescanSessions();
+      if (onRescan) await onRescan();
+      else await backend.rescanSessions();
     } finally {
       setRescanning(false);
     }
@@ -93,6 +96,10 @@ export function SessionDetails({ view }: SessionDetailsProps) {
           <span className="eyebrow">本机记录</span>
           <h2 id="sessions-heading">项目与会话</h2>
         </div>
+        {onRescan && !view.diagnostics.lastError && <button type="button" className="provider-tool-button"
+          onClick={() => void rescan()} disabled={rescanning} title="重新扫描会话" aria-label="重新扫描会话">
+          <ArrowClockwise size={16} className={rescanning ? "refreshing" : undefined} />
+        </button>}
         {view.sessions.length > 0 && (
           <span className="session-scan-time">
             <span>
@@ -109,7 +116,7 @@ export function SessionDetails({ view }: SessionDetailsProps) {
             <WarningCircle size={22} />
           </span>
           <div>
-            <strong>无法读取本机会话记录</strong>
+            <strong>{view.sessions.length ? "部分会话记录待确认" : "无法读取本机会话记录"}</strong>
             <p>{view.diagnostics.lastError}</p>
           </div>
           <button type="button" onClick={() => void rescan()} disabled={rescanning}>
@@ -120,7 +127,8 @@ export function SessionDetails({ view }: SessionDetailsProps) {
             重新扫描
           </button>
         </div>
-      ) : view.sessions.length === 0 ? (
+      ) : null}
+      {view.sessions.length === 0 ? !view.diagnostics.lastError && (
         <div className="session-empty">
           <span className="session-empty-icon">
             <ChatCenteredDots size={22} />
@@ -188,6 +196,7 @@ export function SessionDetails({ view }: SessionDetailsProps) {
                 <ProjectRow
                   key={project.id}
                   project={project}
+                  showTitles={showTitles}
                   expanded={expandedProject === project.id}
                   onToggle={() =>
                     setExpandedProject(current =>
@@ -208,10 +217,12 @@ function ProjectRow({
   project,
   expanded,
   onToggle,
+  showTitles,
 }: {
   project: SessionProjectGroup;
   expanded: boolean;
   onToggle: () => void;
+  showTitles: boolean;
 }) {
   const [showHistory, setShowHistory] = useState(false);
   const detailsId = `project-details-${project.id.replace(/[^a-z0-9_-]/gi, "-")}`;
@@ -294,7 +305,7 @@ function ProjectRow({
             {visibleSessions.length > 0 ? (
               <div className="project-session-list">
                 {visibleSessions.map(session => (
-                  <SessionDisclosure key={session.sessionId} session={session} />
+                  <SessionDisclosure key={session.sessionId} session={session} showTitle={showTitles} />
                 ))}
               </div>
             ) : (
@@ -307,13 +318,15 @@ function ProjectRow({
   );
 }
 
-function SessionDisclosure({ session }: { session: SessionSummary }) {
+function SessionDisclosure({ session, showTitle }: { session: SessionSummary; showTitle: boolean }) {
   return (
     <details className="project-session-item">
       <summary>
         <span className="session-time">
-          <strong>{formatActivity(session.lastActiveAt)}</strong>
-          <small>{session.sessionId.slice(-8)}</small>
+          <strong className={showTitle ? "session-display-title" : undefined} title={showTitle ? session.title : undefined}>
+            {showTitle ? session.title : formatActivity(session.lastActiveAt)}
+          </strong>
+          <small>{showTitle ? formatActivity(session.lastActiveAt) : session.sessionId.slice(-8)}</small>
         </span>
         <span>{session.primaryModel ?? "未知模型"}</span>
         <span className="session-token-total">

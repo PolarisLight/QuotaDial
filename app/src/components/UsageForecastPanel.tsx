@@ -19,6 +19,8 @@ interface UsageForecastPanelProps {
   observedAt: number;
   paceMode: PaceMode;
   onPaceModeChange: (mode: PaceMode) => void;
+  external?: boolean;
+  usageScope?: string;
 }
 
 const tokenFormatter = new Intl.NumberFormat("zh-CN", {
@@ -83,6 +85,8 @@ export function UsageForecastPanel({
   observedAt,
   paceMode,
   onPaceModeChange,
+  external,
+  usageScope,
 }: UsageForecastPanelProps) {
   const copy = forecastCopy(forecast);
   const dailyBuckets = usage?.dailyUsageBuckets ?? [];
@@ -103,7 +107,7 @@ export function UsageForecastPanel({
           <span className="eyebrow">消耗与预测</span>
           <h2 id="usage-heading">Token 与额度趋势</h2>
         </div>
-        <span className="scope-pill">所有设备</span>
+        <span className="scope-pill">{usageScope ?? "所有设备"}</span>
       </div>
 
       {usage ? (
@@ -118,7 +122,7 @@ export function UsageForecastPanel({
               </strong>
             </div>
             <div>
-              <span>历史峰值</span>
+              <span>{external ? "已读取峰值" : "历史峰值"}</span>
               <strong>
                 {usage.peakDailyTokens === null
                   ? "—"
@@ -133,11 +137,12 @@ export function UsageForecastPanel({
             pace={pace}
             quota={quota}
             observedAt={observedAt}
+            observedOnly={external}
             mode={paceMode}
             onModeChange={onPaceModeChange}
           />
         </>
-      ) : (
+      ) : !external ? (
         <div className="inline-empty">
           <ChartLineUp size={21} />
           <div>
@@ -145,6 +150,14 @@ export function UsageForecastPanel({
             <span>{usageError ?? "Codex 尚未返回账号使用记录"}</span>
           </div>
         </div>
+      ) : (
+        <>
+          <p className="external-usage-note">{usageError ?? "当前账户数据源提供额度快照。"}</p>
+          {history.length > 0 && (
+            <UsageQuotaChart buckets={[]} history={history} pace={pace} quota={quota} observedAt={observedAt} observedOnly
+              mode={paceMode} onModeChange={onPaceModeChange} />
+          )}
+        </>
       )}
 
       <div className="forecast-row">

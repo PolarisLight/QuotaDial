@@ -15,6 +15,7 @@ describe("SettingsPage", () => {
         settings={settings}
         onBack={() => setOpen(false)}
         onSave={async value => setSettings(value)}
+        manageSubscriptions
       />
     ) : (
       <button type="button" onClick={() => setOpen(true)}>
@@ -97,6 +98,21 @@ describe("SettingsPage", () => {
       expect(screen.getByText("保存失败：无法写入登录项")).toBeVisible(),
     );
     expect(screen.getByLabelText("开机启动")).not.toBeChecked();
+  });
+
+  test("keeps subscription changes after reopening settings", async () => {
+    render(<SettingsHarness />);
+    fireEvent.click(screen.getByRole("button", { name: "移除 Claude Code" }));
+    await screen.findByText("已保存");
+    fireEvent.click(screen.getByRole("button", { name: "添加订阅" }));
+    fireEvent.change(screen.getByLabelText("订阅名称"), { target: { value: "DeepSeek API" } });
+    fireEvent.change(screen.getByLabelText("剩余额度百分比"), { target: { value: "72" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存订阅" }));
+    await waitFor(() => expect(screen.getByText("月度 · 剩余 72% · 手动更新")).toBeVisible());
+    fireEvent.click(screen.getByRole("button", { name: "返回概览" }));
+    fireEvent.click(screen.getByRole("button", { name: "重新打开设置" }));
+    expect(screen.getByRole("button", { name: "添加 Claude Code" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "编辑 DeepSeek API" })).toBeVisible();
   });
 
   test("rejects a critical threshold above the warning threshold", () => {

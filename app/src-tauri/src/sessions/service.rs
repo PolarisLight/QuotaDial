@@ -66,7 +66,10 @@ impl SessionService {
         mut shutdown: watch::Receiver<bool>,
         mut settings: watch::Receiver<crate::settings::AppSettings>,
     ) {
-        let _ = self.rescan().await;
+        let mut enabled = settings.borrow().subscription_enabled("overview");
+        if enabled {
+            let _ = self.rescan().await;
+        }
         let (event_sender, mut event_receiver) = mpsc::unbounded_channel();
         let mut watcher =
             notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
@@ -89,18 +92,21 @@ impl SessionService {
             tokio::pin!(delay);
             tokio::select! {
                 _ = &mut delay => {
-                    let _ = self.rescan().await;
+                    if enabled { let _ = self.rescan().await; }
                 }
                 changed = settings.changed() => {
                     if changed.is_err() {
                         break;
                     }
+                    let next = settings.borrow().subscription_enabled("overview");
+                    if next && !enabled { let _ = self.rescan().await; }
+                    enabled = next;
                 }
                 event = event_receiver.recv() => {
                     if event.is_some() {
                         tokio::time::sleep(Duration::from_millis(250)).await;
                         while event_receiver.try_recv().is_ok() {}
-                        let _ = self.rescan().await;
+                        if enabled { let _ = self.rescan().await; }
                     }
                 }
                 changed = shutdown.changed() => {

@@ -110,6 +110,7 @@ export interface TrayPanelSnapshot {
   isStale: boolean;
   connectionError: string | null;
   primaryQuota: QuotaView | null;
+  weeklyQuota?: QuotaView | null;
   forecastStatus: ForecastStatus | null;
   latestDailyTokens: number | null;
   projectCount: number;
