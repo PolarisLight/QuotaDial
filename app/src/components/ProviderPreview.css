@@ -80,6 +80,7 @@
 .subscriptions-flyout .subscription-name { gap: 6px; }
 .subscriptions-flyout .subscription-name strong { font-size: 11px; }
 .subscriptions-flyout .subscription-window > strong { font-size: 15px; }
+.subscriptions-flyout .subscription-window progress { display: block; width: 100%; height: 4px; margin-top: 4px; accent-color: var(--accent); }
 .subscriptions-flyout .subscription-matrix small { font-size: 9px; white-space: nowrap; }
 .subscriptions-flyout .model-summary { margin-top: 7px; padding: 7px 9px 3px; border-radius: 9px; }
 .subscriptions-flyout .model-summary h2 { font-size: 11px; }

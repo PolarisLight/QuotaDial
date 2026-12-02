@@ -1,17 +1,23 @@
+#[cfg(target_os = "macos")]
+mod macos;
+
 use crate::{
-    domain::dashboard::{DashboardSnapshot, TrayPanelSnapshot},
-    forecast::ForecastStatus,
+    domain::dashboard::DashboardSnapshot,
     monitor::AccountMonitor,
-    sessions::service::SessionService,
     tray_icon::{render_tray_icon, render_windows_percentage_icon, TrayDialState, TrayIconStyle},
 };
-use chrono::Datelike;
 use std::sync::Arc;
+#[cfg(not(target_os = "macos"))]
+use tauri::tray::TrayIconEvent;
 use tauri::{
     image::Image,
-    menu::{Menu, MenuItem, PredefinedMenuItem},
-    tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, Manager, PhysicalPosition,
+    tray::{TrayIcon, TrayIconBuilder},
+    AppHandle, Emitter, Manager,
+};
+#[cfg(any(not(target_os = "macos"), test))]
+use tauri::{
+    tray::{MouseButton, MouseButtonState},
+    PhysicalPosition,
 };
 
 pub fn tray_title(remaining_percent: Option<f64>, stale: bool) -> String {
@@ -44,200 +50,20 @@ fn live_tray_icon(state: TrayDialState, remaining_percent: Option<f32>) -> (Imag
     }
 }
 
-fn uses_native_menu_bar() -> bool {
-    cfg!(target_os = "macos")
-}
-
+#[cfg(any(not(target_os = "macos"), test))]
 fn opens_panel_from_tray(button: MouseButton, state: MouseButtonState) -> bool {
-    state == MouseButtonState::Up
-        && (button == MouseButton::Left
-            || (!uses_native_menu_bar() && button == MouseButton::Right))
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct MenuState {
-    pub quota: String,
-    pub progress: String,
-    pub reset: String,
-    pub forecast: String,
-    pub today_tokens: String,
-    pub sessions: String,
-    pub updated: String,
-}
-
-fn usage_progress(used_percent: f64) -> String {
-    let used = used_percent.clamp(0.0, 100.0);
-    let filled = (used / 10.0).round() as usize;
-    format!("{}{}", "█".repeat(filled), "░".repeat(10 - filled))
-}
-
-pub fn menu_state(snapshot: &DashboardSnapshot) -> MenuState {
-    let (quota, progress, reset) = snapshot.primary_quota.as_ref().map_or_else(
-        || {
-            (
-                "额度暂不可用".to_owned(),
-                "消耗  —".to_owned(),
-                "重置  —".to_owned(),
-            )
-        },
-        |quota| {
-            let used = quota.used_percent.clamp(0.0, 100.0);
-            let reset = chrono::DateTime::from_timestamp(quota.resets_at, 0)
-                .map(|value| {
-                    value
-                        .with_timezone(&chrono::Local)
-                        .format("重置  %-m 月 %-d 日 %H:%M")
-                        .to_string()
-                })
-                .unwrap_or_else(|| "重置  —".into());
-            (
-                format!("额度剩余 {:.0}% · 已用 {used:.0}%", quota.remaining_percent),
-                format!("消耗  {}  {used:.0}%", usage_progress(used)),
-                reset,
-            )
-        },
-    );
-    let forecast = match snapshot.forecast.as_ref().map(|item| item.status) {
-        Some(ForecastStatus::DepletesBeforeReset) => snapshot
-            .forecast
-            .as_ref()
-            .and_then(|item| item.exhausts_at)
-            .and_then(|timestamp| chrono::DateTime::from_timestamp(timestamp, 0))
-            .map(|value| {
-                format!(
-                    "预测  {}耗尽",
-                    value
-                        .with_timezone(&chrono::Local)
-                        .format("%-m 月 %-d 日 %H:%M")
-                )
-            })
-            .unwrap_or_else(|| "预测  本周期可能耗尽".into()),
-        Some(ForecastStatus::SurvivesWindow) => "预测  重置前不会耗尽".into(),
-        Some(ForecastStatus::NoMeasurableBurn) => "预测  当前消耗很低".into(),
-        None => "预测  正在积累样本".into(),
-    };
-    let latest_tokens = snapshot.account_usage.as_ref().and_then(|usage| {
-        usage
-            .daily_usage_buckets
-            .iter()
-            .max_by_key(|item| &item.start_date)
-    });
-    let observed_date = chrono::DateTime::from_timestamp(snapshot.observed_at, 0)
-        .filter(|_| snapshot.observed_at > 0)
-        .map(|value| {
-            value
-                .with_timezone(&chrono::Local)
-                .format("%Y-%m-%d")
-                .to_string()
-        });
-    let today_tokens = latest_tokens
-        .map(|bucket| {
-            let label = if observed_date.as_deref() == Some(bucket.start_date.as_str()) {
-                "今日 Token".to_owned()
-            } else {
-                chrono::NaiveDate::parse_from_str(&bucket.start_date, "%Y-%m-%d")
-                    .map(|date| format!("{} 月 {} 日 Token", date.month(), date.day()))
-                    .unwrap_or_else(|_| format!("{} Token", bucket.start_date))
-            };
-            format!("{label}  {}", format_token_count(bucket.tokens))
-        })
-        .unwrap_or_else(|| "今日 Token  —".into());
-    let updated = chrono::DateTime::from_timestamp(snapshot.observed_at, 0)
-        .filter(|_| snapshot.observed_at > 0)
-        .map(|value| {
-            format!(
-                "最近更新  {}",
-                value.with_timezone(&chrono::Local).format("%H:%M")
-            )
-        })
-        .unwrap_or_else(|| "最近更新  —".into());
-    MenuState {
-        quota,
-        progress,
-        reset,
-        forecast,
-        today_tokens,
-        sessions: format!("本机会话  {} 个", snapshot.local_sessions.sessions.len()),
-        updated,
-    }
+    state == MouseButtonState::Up && matches!(button, MouseButton::Left | MouseButton::Right)
 }
 
 pub fn should_hide_on_close(window_label: &str) -> bool {
     matches!(window_label, "main" | "tray-panel")
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MenuAction {
-    ShowOverview,
-    Refresh,
-    Settings,
-    Quit,
-    None,
-}
-
-fn menu_action(id: &str) -> MenuAction {
-    match id {
-        "show" => MenuAction::ShowOverview,
-        "refresh" => MenuAction::Refresh,
-        "settings" => MenuAction::Settings,
-        "quit" => MenuAction::Quit,
-        _ => MenuAction::None,
-    }
-}
-
-fn format_token_count(tokens: i64) -> String {
-    if tokens >= 100_000_000 {
-        format!("{:.1} 亿", tokens as f64 / 100_000_000.0)
-    } else if tokens >= 10_000 {
-        format!("{:.1} 万", tokens as f64 / 10_000.0)
-    } else {
-        tokens.to_string()
-    }
-}
-
 pub fn build(
     app: &AppHandle,
     monitor: Arc<AccountMonitor>,
-    session_service: Arc<SessionService>,
+    runtime_settings: crate::settings::SettingsRuntime,
 ) -> tauri::Result<TrayIcon> {
-    let quota = MenuItem::with_id(app, "quota", "额度暂不可用", true, None::<&str>)?;
-    let progress = MenuItem::with_id(app, "progress", "消耗  —", true, None::<&str>)?;
-    let reset = MenuItem::with_id(app, "reset", "重置  —", true, None::<&str>)?;
-    let forecast = MenuItem::with_id(app, "forecast", "预测  正在积累样本", true, None::<&str>)?;
-    let separator_one = PredefinedMenuItem::separator(app)?;
-    let today_tokens = MenuItem::with_id(app, "today", "今日 Token  —", true, None::<&str>)?;
-    let sessions_count =
-        MenuItem::with_id(app, "session-count", "本机会话  0 个", true, None::<&str>)?;
-    let updated = MenuItem::with_id(app, "updated", "最近更新  —", true, None::<&str>)?;
-    let separator_two = PredefinedMenuItem::separator(app)?;
-    let show = MenuItem::with_id(app, "show", "打开仪表盘", true, None::<&str>)?;
-    let refresh = MenuItem::with_id(app, "refresh", "立即刷新", true, None::<&str>)?;
-    let separator_three = PredefinedMenuItem::separator(app)?;
-    let settings = MenuItem::with_id(app, "settings", "设置…", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "退出 QuotaDial", true, None::<&str>)?;
-    let menu = Menu::with_items(
-        app,
-        &[
-            &quota,
-            &progress,
-            &reset,
-            &forecast,
-            &separator_one,
-            &today_tokens,
-            &sessions_count,
-            &updated,
-            &separator_two,
-            &show,
-            &refresh,
-            &separator_three,
-            &settings,
-            &quit,
-        ],
-    )?;
-    let menu_monitor = monitor.clone();
-    let menu_sessions = session_service.clone();
-    let panel_monitor = monitor.clone();
-    let refresh_item = refresh.clone();
     let (initial_icon, initial_as_template) = live_tray_icon(
         TrayDialState {
             used_percent: None,
@@ -245,72 +71,96 @@ pub fn build(
         },
         None,
     );
-    let tray_builder = TrayIconBuilder::with_id("codex-monitor")
+    let builder = TrayIconBuilder::with_id("codex-monitor")
         .icon(initial_icon)
         .icon_as_template(initial_as_template)
         .tooltip("QuotaDial")
-        .title(tray_title(None, false))
-        .show_menu_on_left_click(false);
-    let tray_builder = if uses_native_menu_bar() {
-        tray_builder.menu(&menu)
-    } else {
-        tray_builder
-    };
-    let tray = tray_builder
-        .on_menu_event(move |app, event| match menu_action(event.id().as_ref()) {
-            MenuAction::ShowOverview => {
-                show_main_window(app);
-            }
-            MenuAction::Refresh => {
-                let monitor = menu_monitor.clone();
-                let sessions = menu_sessions.clone();
-                let refresh = refresh_item.clone();
-                let _ = refresh.set_enabled(false);
-                tauri::async_runtime::spawn(async move {
-                    let _ = tokio::join!(monitor.refresh(), sessions.rescan());
-                    let _ = refresh.set_enabled(true);
-                });
-            }
-            MenuAction::Settings => {
-                show_main_window(app);
-                let _ = app.emit_to("main", "dashboard://open-settings", ());
-            }
-            MenuAction::Quit => app.exit(0),
-            MenuAction::None => {}
-        })
-        .on_tray_icon_event(move |tray, event| {
-            if let TrayIconEvent::Click {
-                position,
-                button,
-                button_state,
-                ..
-            } = event
-            {
-                if opens_panel_from_tray(button, button_state) {
-                    toggle_tray_panel(tray.app_handle(), position, &panel_monitor);
+        .title(
+            if runtime_settings.current().subscription_enabled("overview") {
+                tray_title(None, false)
+            } else {
+                String::new()
+            },
+        );
+
+    #[cfg(target_os = "macos")]
+    let tray = {
+        let mut snapshots = monitor.subscribe();
+        let mut preferences = runtime_settings.subscribe();
+        let mut providers = app.state::<crate::commands::AppState>().claude_live.subscribe();
+        let settings = preferences.borrow().clone();
+        let mut rows = macos::menu_rows(app, &settings, &snapshots.borrow());
+        let tray = builder
+            .menu(&macos::menu(app, &rows)?)
+            .show_menu_on_left_click(true)
+            .on_menu_event(|app, event| macos::handle_menu(app, event.id().as_ref()))
+            .build(app)?;
+        let tray_updates = tray.clone();
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let mut poll = tokio::time::interval(std::time::Duration::from_secs(5));
+            loop {
+                let event = tokio::select! {
+                    change = snapshots.changed() => change,
+                    change = preferences.changed() => change,
+                    change = providers.changed() => change,
+                    _ = poll.tick() => Ok(()),
+                };
+                if event.is_err() {
+                    break;
+                }
+                let settings = preferences.borrow().clone();
+                let next = macos::menu_rows(&app, &settings, &snapshots.borrow());
+                if next != rows {
+                    if let Err(error) =
+                        macos::menu(&app, &next).and_then(|menu| tray_updates.set_menu(Some(menu)))
+                    {
+                        log::warn!("Could not update subscription menu: {error}");
+                    } else {
+                        rows = next;
+                    }
                 }
             }
-        })
-        .build(app)?;
+        });
+        tray
+    };
+
+    #[cfg(not(target_os = "macos"))]
+    let tray = {
+        let panel_monitor = monitor.clone();
+        builder
+            .on_tray_icon_event(move |tray, event| {
+                if let TrayIconEvent::Click {
+                    position,
+                    button,
+                    button_state,
+                    ..
+                } = event
+                {
+                    if opens_panel_from_tray(button, button_state) {
+                        toggle_tray_panel(tray.app_handle(), position, &panel_monitor);
+                    }
+                }
+            })
+            .build(app)?
+    };
 
     let tray_updates = tray.clone();
-    let quota_updates = quota.clone();
-    let progress_updates = progress.clone();
-    let reset_updates = reset.clone();
-    let forecast_updates = forecast.clone();
-    let today_updates = today_tokens.clone();
-    let session_updates = sessions_count.clone();
-    let updated_updates = updated.clone();
     let mut snapshots = monitor.subscribe();
+    let mut preferences = runtime_settings.subscribe();
     tauri::async_runtime::spawn(async move {
-        while snapshots.changed().await.is_ok() {
-            let snapshot = snapshots.borrow().clone();
-            let state = menu_state(&snapshot);
+        loop {
+            let show_codex = preferences.borrow().subscription_enabled("overview");
+            let snapshot = if show_codex {
+                snapshots.borrow().clone()
+            } else {
+                DashboardSnapshot::default()
+            };
             let remaining = snapshot
                 .primary_quota
                 .as_ref()
                 .map(|quota| quota.remaining_percent);
-            let title = tray_title(remaining, snapshot.is_stale);
+            let title = show_codex.then(|| tray_title(remaining, snapshot.is_stale));
             let (icon, as_template) = live_tray_icon(
                 tray_dial_state(&snapshot),
                 remaining.map(|value| value as f32),
@@ -318,17 +168,18 @@ pub fn build(
             let _ = tray_updates.set_icon_with_as_template(Some(icon), as_template);
             let tooltip = match remaining {
                 Some(value) => format!("QuotaDial · 剩余 {value:.0}%"),
-                None => "QuotaDial · 额度暂不可用".into(),
+                None if show_codex => "QuotaDial · 额度暂不可用".into(),
+                None => "QuotaDial".into(),
             };
-            let _ = tray_updates.set_title(Some(title));
+            let _ = tray_updates.set_title(title);
             let _ = tray_updates.set_tooltip(Some(tooltip));
-            let _ = quota_updates.set_text(state.quota);
-            let _ = progress_updates.set_text(state.progress);
-            let _ = reset_updates.set_text(state.reset);
-            let _ = forecast_updates.set_text(state.forecast);
-            let _ = today_updates.set_text(state.today_tokens);
-            let _ = session_updates.set_text(state.sessions);
-            let _ = updated_updates.set_text(state.updated);
+            let changed = tokio::select! {
+                event = snapshots.changed() => event,
+                event = preferences.changed() => event,
+            };
+            if changed.is_err() {
+                break;
+            }
         }
     });
 
@@ -354,6 +205,7 @@ pub fn hide_tray_panel(app: &AppHandle) {
     }
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 fn tray_panel_position(
     click: PhysicalPosition<f64>,
     window_size: (u32, u32),
@@ -382,6 +234,7 @@ fn tray_panel_position(
     PhysicalPosition::new(x, preferred_y.clamp(top, max_y))
 }
 
+#[cfg(not(target_os = "macos"))]
 fn toggle_tray_panel(app: &AppHandle, click: PhysicalPosition<f64>, monitor: &AccountMonitor) {
     let Some(window) = app.get_webview_window("tray-panel") else {
         return;
@@ -391,7 +244,6 @@ fn toggle_tray_panel(app: &AppHandle, click: PhysicalPosition<f64>, monitor: &Ac
         return;
     }
 
-    let size = window.outer_size().unwrap_or_else(|_| (420, 388).into());
     let selected_monitor = window.available_monitors().ok().and_then(|monitors| {
         monitors.into_iter().find(|monitor| {
             let origin = monitor.position();
@@ -402,6 +254,7 @@ fn toggle_tray_panel(app: &AppHandle, click: PhysicalPosition<f64>, monitor: &Ac
                 && click.y < (origin.y + size.height as i32) as f64
         })
     });
+    let size = window.outer_size().unwrap_or_else(|_| (420, 388).into());
     let position = selected_monitor.map_or_else(
         || {
             PhysicalPosition::new(
@@ -423,7 +276,7 @@ fn toggle_tray_panel(app: &AppHandle, click: PhysicalPosition<f64>, monitor: &Ac
     let _ = app.emit_to(
         "tray-panel",
         "tray://updated",
-        TrayPanelSnapshot::from(&monitor.snapshot()),
+        crate::domain::dashboard::TrayPanelSnapshot::from(&monitor.snapshot()),
     );
     let _ = window.set_focus();
 }
@@ -431,67 +284,7 @@ fn toggle_tray_panel(app: &AppHandle, click: PhysicalPosition<f64>, monitor: &Ac
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        domain::{
-            account::DailyUsageBucket,
-            dashboard::{AccountUsageView, DashboardSnapshot, QuotaView},
-            session::{SessionSummary, TokenBreakdown},
-        },
-        forecast::{ExhaustionForecast, ForecastConfidence, ForecastStatus},
-    };
-
-    fn snapshot_with_quota_and_sessions() -> DashboardSnapshot {
-        let mut snapshot = DashboardSnapshot {
-            observed_at: 1_785_330_000,
-            is_stale: false,
-            primary_quota: Some(QuotaView {
-                limit_id: "codex".into(),
-                label: "7 日额度".into(),
-                window_kind: "primary".into(),
-                used_percent: 25.0,
-                remaining_percent: 75.0,
-                window_duration_mins: 10_080,
-                resets_at: 1_785_903_626,
-                plan_type: Some("plus".into()),
-            }),
-            account_usage: Some(AccountUsageView {
-                lifetime_tokens: None,
-                peak_daily_tokens: None,
-                daily_usage_buckets: vec![DailyUsageBucket {
-                    start_date: "2026-07-29".into(),
-                    tokens: 31_736_527,
-                }],
-            }),
-            forecast: Some(ExhaustionForecast {
-                status: ForecastStatus::SurvivesWindow,
-                rate_percent_per_hour: 0.2,
-                exhausts_at: None,
-                confidence: ForecastConfidence::Medium,
-                sample_count: 4,
-                span_seconds: 7_200,
-            }),
-            ..DashboardSnapshot::default()
-        };
-        snapshot.local_sessions.sessions = (0..3)
-            .map(|index| SessionSummary {
-                session_id: format!("session-{index}"),
-                title: format!("会话 {index}"),
-                project_path: None,
-                last_active_at: 1_785_330_000,
-                primary_model: None,
-                tokens: TokenBreakdown::default(),
-                monthly_tokens: TokenBreakdown::default(),
-                equivalent_cost_usd: None,
-                monthly_equivalent_cost_usd: None,
-                priced_tokens: 0,
-                unpriced_tokens: 0,
-                monthly_priced_tokens: 0,
-                monthly_unpriced_tokens: 0,
-                child_session_count: 0,
-            })
-            .collect();
-        snapshot
-    }
+    use crate::domain::dashboard::QuotaView;
 
     #[test]
     fn formats_remaining_quota_for_macos_title() {
@@ -511,7 +304,20 @@ mod tests {
 
     #[test]
     fn maps_snapshot_to_live_dial_state() {
-        let snapshot = snapshot_with_quota_and_sessions();
+        let snapshot = DashboardSnapshot {
+            is_stale: false,
+            primary_quota: Some(QuotaView {
+                limit_id: "codex".into(),
+                label: "7 日额度".into(),
+                window_kind: "primary".into(),
+                used_percent: 25.0,
+                remaining_percent: 75.0,
+                window_duration_mins: 10_080,
+                resets_at: 1_785_903_626,
+                plan_type: Some("plus".into()),
+            }),
+            ..DashboardSnapshot::default()
+        };
         assert_eq!(
             tray_dial_state(&snapshot),
             crate::tray_icon::TrayDialState {
@@ -553,38 +359,6 @@ mod tests {
     }
 
     #[test]
-    fn formats_complete_menu_status_from_one_snapshot() {
-        let state = menu_state(&snapshot_with_quota_and_sessions());
-        assert_eq!(state.quota, "额度剩余 75% · 已用 25%");
-        assert_eq!(state.progress, "消耗  ███░░░░░░░  25%");
-        assert!(state.reset.starts_with("重置  8 月 5 日"));
-        assert_eq!(state.forecast, "预测  重置前不会耗尽");
-        assert_eq!(state.today_tokens, "今日 Token  3173.7 万");
-        assert_eq!(state.sessions, "本机会话  3 个");
-    }
-
-    #[test]
-    fn formats_missing_account_data_without_hiding_local_sessions() {
-        let snapshot = DashboardSnapshot {
-            local_sessions: snapshot_with_quota_and_sessions().local_sessions,
-            ..DashboardSnapshot::default()
-        };
-        let state = menu_state(&snapshot);
-        assert_eq!(state.quota, "额度暂不可用");
-        assert_eq!(state.sessions, "本机会话  3 个");
-    }
-
-    #[test]
-    fn labels_a_delayed_daily_bucket_with_its_actual_date() {
-        let mut snapshot = snapshot_with_quota_and_sessions();
-        snapshot.observed_at = 1_785_383_781;
-
-        let state = menu_state(&snapshot);
-
-        assert_eq!(state.today_tokens, "7 月 29 日 Token  3173.7 万");
-    }
-
-    #[test]
     fn only_the_main_window_is_hidden_instead_of_closed() {
         assert!(should_hide_on_close("main"));
         assert!(should_hide_on_close("tray-panel"));
@@ -592,39 +366,15 @@ mod tests {
     }
 
     #[test]
-    fn status_rows_do_not_trigger_actions() {
-        for id in [
-            "quota",
-            "progress",
-            "reset",
-            "forecast",
-            "today",
-            "session-count",
-            "updated",
-        ] {
-            assert_eq!(menu_action(id), MenuAction::None);
-        }
-        assert_eq!(menu_action("show"), MenuAction::ShowOverview);
-        assert_eq!(menu_action("sessions"), MenuAction::None);
-        assert_eq!(menu_action("settings"), MenuAction::Settings);
-    }
-
-    #[test]
-    fn uses_native_menu_only_on_macos() {
-        assert_eq!(uses_native_menu_bar(), cfg!(target_os = "macos"));
-    }
-
-    #[test]
-    fn left_click_opens_the_panel_and_right_click_keeps_the_macos_menu() {
-        let expected = !cfg!(target_os = "macos");
+    fn windows_tray_clicks_open_the_subscription_panel() {
         assert!(opens_panel_from_tray(
             MouseButton::Left,
             MouseButtonState::Up
         ));
-        assert_eq!(
-            opens_panel_from_tray(MouseButton::Right, MouseButtonState::Up),
-            expected
-        );
+        assert!(opens_panel_from_tray(
+            MouseButton::Right,
+            MouseButtonState::Up
+        ));
         assert!(!opens_panel_from_tray(
             MouseButton::Middle,
             MouseButtonState::Up
@@ -645,14 +395,5 @@ mod tests {
         );
         assert_eq!(position.x, 1_490);
         assert_eq!(position.y, 660);
-    }
-
-    #[test]
-    fn maps_usage_to_a_ten_segment_progress_bar() {
-        assert_eq!(usage_progress(0.0), "░░░░░░░░░░");
-        assert_eq!(usage_progress(25.0), "███░░░░░░░");
-        assert_eq!(usage_progress(50.0), "█████░░░░░");
-        assert_eq!(usage_progress(75.0), "████████░░");
-        assert_eq!(usage_progress(100.0), "██████████");
     }
 }

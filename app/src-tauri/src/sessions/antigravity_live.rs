@@ -1,6 +1,73 @@
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
+pub fn parse_desktop_rows(rows: &[&str], observed_at: i64) -> Option<Value> {
+    let mut groups: Vec<(&str, Vec<Value>)> = Vec::new();
+    for row in rows.iter().map(|row| row.trim()) {
+        if matches!(row, "Gemini Models" | "Claude and GPT models") {
+            if groups.last().map_or(true, |(name, _)| *name != row) {
+                groups.push((row, Vec::new()));
+            }
+            continue;
+        }
+        let Some((_, quotas)) = groups.last_mut() else {
+            continue;
+        };
+        let (id, reading) = if let Some(value) = row.strip_prefix("Weekly Limit Remaining") {
+            ("seven_day", value)
+        } else if let Some(value) = row.strip_prefix("Five Hour Limit Remaining") {
+            ("five_hour", value)
+        } else {
+            continue;
+        };
+        let Some(remaining) = reading
+            .split_whitespace()
+            .last()
+            .and_then(|part| part.strip_suffix('%'))
+            .and_then(|part| part.parse::<f64>().ok())
+            .filter(|part| (0.0..=100.0).contains(part))
+        else {
+            continue;
+        };
+        if quotas.iter().any(|quota| quota["id"] == id) {
+            continue;
+        }
+        let remaining_seconds = reading
+            .split_once("fully refresh in ")
+            .map_or(0, |(_, tail)| {
+                tail.split_once('.')
+                    .map_or(tail, |(span, _)| span)
+                    .split(',')
+                    .filter_map(|part| {
+                        let (count, unit) = part.trim().split_once(' ')?;
+                        let count = count
+                            .parse::<i64>()
+                            .ok()
+                            .filter(|value| (1..=60).contains(value))?;
+                        let multiplier = match unit.trim_end_matches('s') {
+                            "day" => 86400,
+                            "hour" => 3600,
+                            "minute" => 60,
+                            _ => return None,
+                        };
+                        Some(count * multiplier)
+                    })
+                    .sum::<i64>()
+            });
+        let resets_at = if remaining_seconds > 0 {
+            observed_at / 1000 + remaining_seconds
+        } else {
+            0
+        };
+        quotas.push(json!({"id":id,"remaining":remaining,"resetsAt":resets_at,"resetApproximate":resets_at > 0}));
+    }
+    groups.retain(|(_, quotas)| !quotas.is_empty());
+    (!groups.is_empty()).then(|| json!({
+        "observedAt": observed_at, "source":"desktop",
+        "groups": groups.into_iter().map(|(name, quotas)| json!({"name":name,"quotas":quotas})).collect::<Vec<_>>()
+    }))
+}
+
 pub fn parse_usage(output: &str, observed_at: i64) -> Option<Value> {
     let mut groups = BTreeMap::<String, Vec<Value>>::new();
     for line in output.lines() {
@@ -42,6 +109,28 @@ pub fn parse_usage(output: &str, observed_at: i64) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_rows_keep_model_families_and_only_real_measurements() {
+        let snapshot = parse_desktop_rows(&[
+            "Gemini Models",
+            "Weekly Limit Remaining You have used some of your weekly limit, it will fully refresh in 6 days, 11 hours. 89%",
+            "Five Hour Limit Remaining 100%",
+            "Claude and GPT models",
+            "Weekly Limit Remaining You have used some of your weekly limit, it will fully refresh in 2 days, 17 hours. 13%",
+            "Five Hour Limit Remaining N/A",
+        ], 1_800_000_000_000).unwrap();
+        assert_eq!(snapshot["source"], "desktop");
+        assert_eq!(snapshot["groups"][0]["quotas"][0]["remaining"], 89.0);
+        assert_eq!(
+            snapshot["groups"][0]["quotas"][0]["resetsAt"],
+            1_800_558_000
+        );
+        assert_eq!(snapshot["groups"][0]["quotas"][1]["resetsAt"], 0);
+        assert_eq!(snapshot["groups"][1]["quotas"].as_array().unwrap().len(), 1);
+        assert_eq!(snapshot["groups"][1]["quotas"][0]["remaining"], 13.0);
+        assert!(parse_desktop_rows(&["Model Quota", "Weekly Limit Remaining 90%"], 0).is_none());
+    }
 
     #[test]
     fn parses_tsv_and_does_not_invent_percentages() {

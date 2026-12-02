@@ -14,6 +14,7 @@ export interface CustomSubscription {
 
 export interface AppSettings {
   disabledSubscriptions: string[];
+  antigravitySource?: "cli" | "desktop" | null;
   customSubscriptions: CustomSubscription[];
   theme: ThemePreference;
   paceMode: PaceMode;

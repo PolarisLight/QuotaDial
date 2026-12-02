@@ -5,7 +5,7 @@ use crate::{
     },
     monitor::AccountMonitor,
     sessions::service::SessionService,
-    settings::{AppSettings, SettingsRuntime},
+    settings::{AntigravitySource, AppSettings, SettingsRuntime},
     storage::repository::AccountRepository,
 };
 use std::sync::Arc;
@@ -24,12 +24,10 @@ pub struct AppState {
     pub shutdown: watch::Sender<bool>,
 }
 
-#[tauri::command]
-pub fn read_provider_snapshots(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
-    include_trends: Option<bool>,
-) -> Result<serde_json::Value, String> {
+pub(crate) fn provider_readings(
+    app: &tauri::AppHandle,
+    state: &AppState,
+) -> Result<serde_json::Map<String, serde_json::Value>, String> {
     let home = app.path().home_dir().map_err(|error| error.to_string())?;
     let read = |name: &str| {
         use std::io::Read;
@@ -58,6 +56,14 @@ pub fn read_provider_snapshots(
         .subscription_enabled("antigravity")
         .then(|| state.antigravity_live.snapshot())
         .flatten()
+        .filter(|snapshot| {
+            !cfg!(target_os = "macos")
+                || match settings.antigravity_source {
+                    Some(AntigravitySource::Cli) => snapshot["source"] == "cli",
+                    Some(AntigravitySource::Desktop) => snapshot["source"] == "desktop",
+                    None => false,
+                }
+        })
         .or_else(|| {
             (!state.preview && settings.subscription_enabled("antigravity"))
                 .then(|| read("quotadial-antigravity-quota.json"))
@@ -69,7 +75,8 @@ pub fn read_provider_snapshots(
             "claude".into(),
             serde_json::json!({
                 "observedAt": snapshot["observedAt"],
-            "source": snapshot["source"],
+                "source": snapshot["source"],
+                "cached": snapshot["cached"],
                 "groups": [{ "name": "Claude Code", "quotas": snapshot["windows"] }]
             }),
         );
@@ -89,11 +96,21 @@ pub fn read_provider_snapshots(
             }));
         }
     }
+    Ok(subscriptions)
+}
+
+#[tauri::command]
+pub fn read_provider_snapshots(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    include_trends: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    let subscriptions = provider_readings(&app, &state)?;
     let mut trends = Vec::new();
     if include_trends.unwrap_or(false) {
         for (provider, snapshot) in &subscriptions {
             // Legacy imported snapshots can carry a single genuine observation.
-            if snapshot["source"] != "cli" && snapshot["source"] != "api" {
+            if snapshot["cached"] != true && snapshot["source"] != "cli" && snapshot["source"] != "api" {
                 crate::sessions::live_usage::record_snapshot(&state.repository, provider, snapshot);
             }
             for point in crate::sessions::live_usage::quota_observations(provider, snapshot) {
@@ -169,20 +186,36 @@ pub fn subscription_statuses(
 ) -> Result<serde_json::Value, String> {
     let home = app.path().home_dir().map_err(|error| error.to_string())?;
     let now = chrono::Utc::now().timestamp_millis();
-    let recent = state
-        .settings
-        .current()
-        .account_refresh_duration()
-        .as_millis() as i64
-        + 40_000;
+    let settings = state.settings.current();
+    let interval = settings.account_refresh_duration().as_millis() as i64;
     let status = |provider, data: &crate::sessions::live_usage::LiveUsage| {
-        if !crate::sessions::live_usage::provider_executable(&home, provider).is_file() {
+        if cfg!(target_os = "macos")
+            && provider == "antigravity"
+            && settings.antigravity_source.is_none()
+        {
+            return "请选择连接方式";
+        }
+        if let Some(status) = data.status() {
+            return status;
+        }
+        #[cfg(target_os = "macos")]
+        let desktop = provider == "antigravity"
+            && settings.antigravity_source == Some(AntigravitySource::Desktop);
+        #[cfg(not(target_os = "macos"))]
+        let desktop = false;
+        if !desktop && crate::sessions::live_usage::provider_executable(&home, provider).is_none() {
             return "未检测到 CLI";
         }
-        match data
-            .snapshot()
-            .and_then(|value| value["observedAt"].as_i64())
-        {
+        let recent = if cfg!(any(target_os = "macos", windows)) && provider == "claude" {
+            interval.max(300_000)
+        } else {
+            interval
+        } + 40_000;
+        let snapshot = data.snapshot();
+        if snapshot.as_ref().is_some_and(|value| value["cached"] == true) {
+            return "上次记录";
+        }
+        match snapshot.and_then(|value| value["observedAt"].as_i64()) {
             Some(time) if now - time <= recent => "已连接",
             Some(_) => "额度更新超时",
             None => "等待采集或登录",
@@ -225,9 +258,140 @@ pub async fn connect_subscription_api_key(
 #[tauri::command]
 pub async fn open_subscription_login(
     app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
     provider: String,
-) -> Result<(), String> {
+    action: Option<String>,
+) -> Result<String, String> {
     let home = app.path().home_dir().map_err(|error| error.to_string())?;
+    #[cfg(target_os = "macos")]
+    if provider == "antigravity" {
+        use crate::sessions::macos_antigravity as desktop;
+        match state.settings.current().antigravity_source {
+            None => return Err("请先选择 Antigravity 的连接方式".into()),
+            Some(AntigravitySource::Cli) => {
+                if action.as_deref() == Some("install") {
+                    let opened = tokio::process::Command::new("/usr/bin/open")
+                        .arg("https://antigravity.google/docs/getting-started?tab=cli")
+                        .status()
+                        .await
+                        .map_err(|_| "无法打开 CLI 安装说明")?;
+                    return if opened.success() {
+                        Ok("已打开 Google 官方安装说明。安装并登录 CLI 后，QuotaDial 会自动读取额度。".into())
+                    } else {
+                        Err("无法打开 CLI 安装说明".into())
+                    };
+                }
+                return if crate::sessions::live_usage::provider_executable(&home, "antigravity")
+                    .is_some()
+                {
+                    Ok("已检测到 Antigravity CLI。首次使用时请在 CLI 中完成 Google 登录，额度会自动更新。".into())
+                } else {
+                    Err("尚未检测到 Antigravity CLI，可先点「安装 CLI」。".into())
+                };
+            }
+            Some(AntigravitySource::Desktop) => {}
+        }
+        let bundle = desktop::bundle(&home).ok_or("请先安装 Antigravity 桌面版")?;
+        if !desktop::trusted(action.as_deref() == Some("authorize")) {
+            state.antigravity_live.set_status(Some("待授权辅助功能"));
+            return Ok(
+                "请在系统设置 → 隐私与安全性 → 辅助功能中允许 QuotaDial，再点「授权并连接桌面版」。"
+                    .into(),
+            );
+        }
+        let opened = tokio::process::Command::new("/usr/bin/open")
+            .arg("-a")
+            .arg(bundle)
+            .status()
+            .await
+            .map_err(|_| "无法打开 Antigravity 桌面版")?;
+        if !opened.success() {
+            return Err("无法打开 Antigravity 桌面版".into());
+        }
+        return match tokio::task::spawn_blocking(move || desktop::read(&home)).await {
+            Ok(Ok(value)) => {
+                state
+                    .antigravity_live
+                    .publish(&state.repository, "antigravity", value);
+                Ok("已读取 Antigravity 桌面版显示的额度。".into())
+            }
+            _ => Ok(
+                "已打开 Antigravity。登录后打开 Settings → Models，QuotaDial 会自动读入模型额度。"
+                    .into(),
+            ),
+        };
+    }
+    #[cfg(windows)]
+    if provider == "antigravity" || provider == "claude" {
+        if action.as_deref() == Some("install") {
+            let url = if provider == "claude" {
+                "https://code.claude.com/docs/en/setup#install-on-native-windows"
+            } else {
+                "https://antigravity.google/docs/getting-started?tab=cli"
+            };
+            let explorer = std::env::var_os("WINDIR")
+                .map(std::path::PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .ok_or("找不到 Windows 目录")?
+                .join("explorer.exe");
+            tokio::process::Command::new(explorer)
+                .arg(url)
+                .spawn()
+                .map_err(|_| "无法打开官方安装说明")?;
+            return Ok("已打开官方安装说明。安装完成后可在这里发起登录。".into());
+        }
+        if provider == "antigravity" {
+            use crate::sessions::{antigravity_live, live_usage};
+            use windows_sys::Win32::System::Threading::CREATE_NEW_CONSOLE;
+
+            let exe = live_usage::provider_executable(&home, "antigravity")
+                .ok_or("尚未检测到 Antigravity CLI，请先打开官方安装说明。")?;
+            if action.as_deref() == Some("check") {
+                let value = live_usage::read_cli_usage(
+                    "antigravity",
+                    &exe,
+                    live_usage::ANTIGRAVITY_USAGE_ARGS,
+                    antigravity_live::parse_usage,
+                )
+                .await
+                .ok_or("Antigravity CLI 暂未返回额度。请先在 CLI 中完成 Google 登录和初始设置。")?;
+                state.antigravity_live.publish(&state.repository, "antigravity", value);
+                return Ok("已读取 Antigravity CLI 的模型额度。".into());
+            }
+            let mut child = tokio::process::Command::new(exe)
+                .current_dir(&home)
+                .creation_flags(CREATE_NEW_CONSOLE)
+                .spawn()
+                .map_err(|_| "无法打开 Antigravity CLI")?;
+            tauri::async_runtime::spawn(async move { let _ = child.wait().await; });
+            return Ok("已打开 Antigravity CLI。完成 Google 登录和初始设置后，可点「检查连接」读取额度。".into());
+        }
+    }
+    #[cfg(any(target_os = "macos", windows))]
+    if provider == "claude" {
+        let exe = crate::sessions::live_usage::provider_executable(&home, "claude")
+            .ok_or("未检测到官方 Claude Code，请先安装 CLI。")?;
+        crate::sessions::claude_quota::login(&exe).await?;
+        let probe_dir = app
+            .path()
+            .app_data_dir()
+            .map_err(|error| error.to_string())?
+            .join("ClaudeQuotaProbe");
+        return match crate::sessions::claude_quota::read(&exe, probe_dir).await {
+            Ok(value) => {
+                state
+                    .claude_live
+                    .publish(&state.repository, "claude", value);
+                Ok("Claude 网页授权已完成，额度已更新。".into())
+            }
+            Err(status) => {
+                state.claude_live.set_status(Some(status));
+                Ok(format!("Claude 网页授权已完成。{status}"))
+            }
+        };
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let _ = (state, action);
     let (candidates, args, hint): (Vec<std::ffi::OsString>, &[&str], &str) = match provider.as_str()
     {
         "overview" => (
@@ -236,17 +400,18 @@ pub async fn open_subscription_login(
             "codex login",
         ),
         "claude" => (
-            vec![
-                crate::sessions::live_usage::provider_executable(&home, "claude").into_os_string(),
-            ],
+            crate::sessions::live_usage::provider_executable(&home, "claude")
+                .map(std::path::PathBuf::into_os_string)
+                .into_iter()
+                .collect(),
             &["auth", "login"],
             "claude auth login",
         ),
         "antigravity" => (
-            vec![
-                crate::sessions::live_usage::provider_executable(&home, "antigravity")
-                    .into_os_string(),
-            ],
+            crate::sessions::live_usage::provider_executable(&home, "antigravity")
+                .map(std::path::PathBuf::into_os_string)
+                .into_iter()
+                .collect(),
             &[],
             "agy",
         ),
@@ -263,7 +428,7 @@ pub async fn open_subscription_login(
             tauri::async_runtime::spawn(async move {
                 let _ = child.wait().await;
             });
-            return Ok(());
+            return Ok("登录窗口已打开。完成后额度会自动更新。".into());
         }
     }
     #[cfg(not(windows))]

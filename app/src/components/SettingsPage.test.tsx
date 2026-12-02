@@ -1,8 +1,11 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { invoke } from "@tauri-apps/api/core";
 import { useState } from "react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { DEFAULT_APP_SETTINGS } from "../types/settings";
 import { SettingsPage } from "./SettingsPage";
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 describe("SettingsPage", () => {
   afterEach(() => vi.useRealTimers());
@@ -23,6 +26,53 @@ describe("SettingsPage", () => {
       </button>
     );
   }
+
+  test("keeps Antigravity permissions behind an explicit desktop choice and action", async () => {
+    vi.stubGlobal("__TAURI_INTERNALS__", {});
+    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    vi.mocked(invoke).mockImplementation(async command => command === "subscription_statuses" ? {} : "已请求权限");
+    try {
+      render(<SettingsHarness />);
+      const source = screen.getByLabelText("Antigravity 连接方式");
+      fireEvent.change(source, { target: { value: "cli" } });
+      expect(await screen.findByRole("button", { name: "安装 CLI" })).toBeVisible();
+      expect(screen.queryByRole("button", { name: "授权并连接桌面版" })).toBeNull();
+      fireEvent.change(source, { target: { value: "desktop" } });
+      const authorize = await screen.findByRole("button", { name: "授权并连接桌面版" });
+      expect(invoke).not.toHaveBeenCalledWith("open_subscription_login", expect.anything());
+      fireEvent.click(authorize);
+      expect(invoke).toHaveBeenCalledWith("open_subscription_login", { provider: "antigravity", action: "authorize" });
+    } finally {
+      platform.mockRestore();
+      vi.unstubAllGlobals();
+      vi.mocked(invoke).mockReset();
+    }
+  });
+
+  test("starts the Claude web flow and offers Antigravity CLI connection actions on Windows", async () => {
+    vi.stubGlobal("__TAURI_INTERNALS__", {});
+    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+    vi.mocked(invoke).mockImplementation(async command => command === "subscription_statuses" ? {} : "已打开登录");
+    try {
+      render(<SettingsHarness />);
+      fireEvent.click(screen.getByRole("button", { name: /用 Claude 账号登录/ }));
+      expect(invoke).toHaveBeenCalledWith("open_subscription_login", { provider: "claude", action: undefined });
+      await screen.findByText("已打开登录");
+      fireEvent.click(screen.getByRole("button", { name: "安装 CLI" }));
+      expect(invoke).toHaveBeenCalledWith("open_subscription_login", { provider: "antigravity", action: "install" });
+      await screen.findByText("已打开登录");
+      fireEvent.click(screen.getByRole("button", { name: "通过 CLI 登录" }));
+      expect(invoke).toHaveBeenCalledWith("open_subscription_login", { provider: "antigravity", action: undefined });
+      await screen.findByText("已打开登录");
+      fireEvent.click(screen.getByRole("button", { name: "检查连接" }));
+      expect(invoke).toHaveBeenCalledWith("open_subscription_login", { provider: "antigravity", action: "check" });
+      await screen.findByText("已打开登录");
+    } finally {
+      platform.mockRestore();
+      vi.unstubAllGlobals();
+      vi.mocked(invoke).mockReset();
+    }
+  });
 
   test("persists a startup toggle immediately without a separate save button", async () => {
     const onSave = vi.fn().mockResolvedValue(undefined);

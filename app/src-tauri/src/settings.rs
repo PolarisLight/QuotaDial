@@ -32,6 +32,13 @@ impl SubscriptionConnector {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum AntigravitySource {
+    Cli,
+    Desktop,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomSubscription {
@@ -49,6 +56,8 @@ pub struct CustomSubscription {
 pub struct AppSettings {
     #[serde(default)]
     pub disabled_subscriptions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub antigravity_source: Option<AntigravitySource>,
     #[serde(default)]
     pub custom_subscriptions: Vec<CustomSubscription>,
     pub theme: ThemePreference,
@@ -75,6 +84,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             disabled_subscriptions: Vec::new(),
+            antigravity_source: None,
             custom_subscriptions: Vec::new(),
             theme: ThemePreference::System,
             pace_mode: PaceMode::Suggested,

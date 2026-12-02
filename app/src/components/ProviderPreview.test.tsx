@@ -12,6 +12,7 @@ it("uses native snapshots in live mode and does not substitute example percentag
       subscriptions: {
         antigravity: {
           observedAt: Date.now(),
+          source: "desktop",
           groups: [
             { name: "Claude and GPT models", quotas: [{ id: "seven_day", remaining: 5, resetsAt: 0 }] },
             { name: "Gemini Models", quotas: [{ id: "seven_day", remaining: 27, resetsAt: 0 }] },
@@ -20,8 +21,12 @@ it("uses native snapshots in live mode and does not substitute example percentag
       },
     };
   });
-  render(<ProviderPreview compact={false} live />);
-  fireEvent.click(await screen.findByRole("button", { name: /Antigravity 使用详情，一周 27%/ }));
+  render(<ProviderPreview compact={false} live overview />);
+  const antigravity = await screen.findByRole("button", { name: /Antigravity 使用详情，一周 27%/ });
+  expect(within(antigravity).getByText("已采集")).toBeVisible();
+  fireEvent.click(antigravity);
+  expect(within(screen.getByLabelText("模型组额度")).getAllByRole("group").map(group => group.getAttribute("aria-label")))
+    .toEqual(["Gemini Models", "Claude and GPT models"]);
   expect(screen.getAllByText("27%", { exact: true })[0]).toBeVisible();
   expect(screen.getByText("暂无重置时间")).toBeVisible();
   expect(screen.getByRole("heading", { name: "Token 与额度趋势" })).toBeVisible();
@@ -45,7 +50,9 @@ it.each([false, true])("opens the existing dashboard layout from a quota dial (c
   expect(screen.queryByRole("button", { name: "5 小时额度" })).not.toBeInTheDocument();
 
   fireEvent.click(screen.getByRole("button", { name: /额度总览/ }));
-  fireEvent.click(screen.getByRole("button", { name: /Antigravity 使用详情，一周 58%，5 小时 84%/ }));
+  const antigravity = screen.getByRole("button", { name: /Antigravity 使用详情，一周 58%，5 小时 84%/ });
+  if (compact) expect(screen.queryByRole("region", { name: "Antigravity 模型组额度" })).not.toBeInTheDocument();
+  fireEvent.click(antigravity);
   expect(screen.getByRole("heading", { name: "Antigravity 使用详情" })).toBeVisible();
   expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
   const group = screen.getByRole("group", { name: "Claude / GPT" });

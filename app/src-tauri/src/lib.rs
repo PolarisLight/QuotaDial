@@ -35,6 +35,12 @@ pub fn run() {
 
 fn run_app(preview: bool) {
     let mut context = tauri::generate_context!();
+    #[cfg(target_os = "macos")]
+    context
+        .config_mut()
+        .app
+        .windows
+        .retain(|window| window.label != "tray-panel");
     if preview {
         let config = context.config_mut();
         config.identifier.push_str(".preview");
@@ -123,22 +129,40 @@ fn run_app(preview: bool) {
                 preview,
                 shutdown.subscribe(),
             ));
-            let antigravity_live = sessions::live_usage::LiveUsage::default();
-            let claude_live = sessions::live_usage::LiveUsage::default();
+            let (provider_updates, mut provider_changes) = tokio::sync::watch::channel(());
+            let antigravity_live = sessions::live_usage::LiveUsage::with_cache(
+                app_data.join("antigravity-cli-quota.json"),
+                Some(app_data.join("antigravity-desktop-quota.json")),
+                cfg!(target_os = "macos") && settings.current().antigravity_source == Some(settings::AntigravitySource::Desktop),
+                provider_updates.clone(),
+            );
+            let claude_live = sessions::live_usage::LiveUsage::with_cache(
+                app_data.join("claude-cli-quota.json"), None, false, provider_updates,
+            );
+            let provider_app = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                while provider_changes.changed().await.is_ok() {
+                    let _ = provider_app.emit_to("main", "providers://updated", ());
+                    if !cfg!(target_os = "macos") {
+                        let _ = provider_app.emit_to("tray-panel", "providers://updated", ());
+                    }
+                }
+            });
             let home = app.path().home_dir()?;
             tauri::async_runtime::spawn(sessions::live_usage::poll(
                 "antigravity",
-                sessions::live_usage::provider_executable(&home, "antigravity"),
-                &["-p", "/usage", "--print-timeout", "15s"],
+                home.clone(),
+                sessions::live_usage::ANTIGRAVITY_USAGE_ARGS,
                 sessions::antigravity_live::parse_usage,
                 antigravity_live.clone(),
                 repository.clone(),
                 shutdown.subscribe(),
                 settings.subscribe(),
             ));
+            #[cfg(not(any(target_os = "macos", windows)))]
             tauri::async_runtime::spawn(sessions::live_usage::poll(
                 "claude",
-                sessions::live_usage::provider_executable(&home, "claude"),
+                home,
                 &["-p", "/usage", "--no-session-persistence"],
                 sessions::live_usage::parse_claude,
                 claude_live.clone(),
@@ -146,9 +170,15 @@ fn run_app(preview: bool) {
                 shutdown.subscribe(),
                 settings.subscribe(),
             ));
-            if !preview {
-                tray::build(app.handle(), monitor.clone(), sessions.clone())?;
-            }
+            #[cfg(any(target_os = "macos", windows))]
+            tauri::async_runtime::spawn(sessions::claude_quota::poll(
+                home,
+                app_data.join("ClaudeQuotaProbe"),
+                claude_live.clone(),
+                repository.clone(),
+                shutdown.subscribe(),
+                settings.subscribe(),
+            ));
             // Subscribe before the monitor starts so its first completed refresh cannot
             // race past the webview event forwarder.
             let mut snapshots = monitor.subscribe();
@@ -230,6 +260,10 @@ fn run_app(preview: bool) {
                 settings,
                 shutdown,
             });
+            if !preview {
+                let state = app.state::<AppState>();
+                tray::build(app.handle(), state.monitor.clone(), state.settings.clone())?;
+            }
             if !started_by_autostart {
                 if let Some(window) = app.get_webview_window("main") {
                     window.show()?;

@@ -103,7 +103,8 @@ export function SettingsPage({
         <p>管理订阅连接、刷新频率和系统通知。</p>
       </header>
 
-      {manageSubscriptions && <SubscriptionSettings settings={draft} onChange={patch} />}
+      {manageSubscriptions && <SubscriptionSettings settings={draft} onChange={patch}
+        savedAntigravitySource={settings.antigravitySource} />}
       <SettingsSection icon={<Monitor size={19} />} title="外观与额度">
         <SettingRow label="外观">
           <select
@@ -230,12 +231,14 @@ export function SettingsPage({
   );
 }
 
-function SubscriptionSettings({ settings, onChange }: {
+function SubscriptionSettings({ settings, onChange, savedAntigravitySource }: {
   settings: AppSettings;
+  savedAntigravitySource?: AppSettings["antigravitySource"];
   onChange: <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => void;
 }) {
   const [statuses, setStatuses] = useState<Record<string, string>>({});
   const [loginMessage, setLoginMessage] = useState("");
+  const [loginSubmitting, setLoginSubmitting] = useState<string>();
   const [form, setForm] = useState<{ id?: string; connector?: SubscriptionConnector; name: string; window: CustomSubscription["window"]; remaining: string }>();
   const [keyEntry, setKeyEntry] = useState<string>();
   const [apiKey, setApiKey] = useState("");
@@ -244,6 +247,16 @@ function SubscriptionSettings({ settings, onChange }: {
   const disabled = settings.disabledSubscriptions ?? [];
   const custom = settings.customSubscriptions ?? [];
   const native = "__TAURI_INTERNALS__" in window;
+  const mac = navigator.platform.startsWith("Mac");
+  const windows = navigator.platform.startsWith("Win");
+  const runConnection = (id: string, action?: "install" | "authorize" | "check") => {
+    setLoginSubmitting(id);
+    setLoginMessage((mac || windows) && id === "claude" && !action ? "请在打开的 Claude 官方网页完成授权…" : "");
+    void invoke<string>("open_subscription_login", { provider: id, action })
+      .then(message => setLoginMessage(message))
+      .catch(error => setLoginMessage(String(error)))
+      .finally(() => setLoginSubmitting(undefined));
+  };
 
   useEffect(() => {
     if (!native) return;
@@ -266,21 +279,56 @@ function SubscriptionSettings({ settings, onChange }: {
   }, [native]);
 
   return <SettingsSection icon={<ChartDonut size={19} />} title="订阅管理">
+    <p className="settings-field-note">启用的订阅会显示在总览和菜单栏。</p>
     {subscriptions.map(({ id, name, source, icon: Icon }) => {
       const removed = disabled.includes(id);
+      const choosesAntigravitySource = mac && id === "antigravity";
+      const windowsAntigravity = windows && id === "antigravity";
+      const connectionSource = settings.antigravitySource ?? "";
+      const loginLabel = (mac || windows) && id === "claude" ? "用 Claude 账号登录" : "登录管理";
+      const connectionDisabled = !native || loginSubmitting !== undefined
+        || (choosesAntigravitySource && connectionSource !== (savedAntigravitySource ?? ""));
       return <div key={id} className="setting-row subscription-setting-row">
         <div className="subscription-setting-name"><Icon size={19} />
-          <div><strong>{name}</strong><small>{source} · {removed ? "已移除" : statuses[id] ?? (native ? "正在检查" : "未连接")}</small></div>
+          <div><strong>{name}</strong><small>{choosesAntigravitySource
+            ? connectionSource === "desktop" ? "Antigravity 桌面版" : connectionSource === "cli" ? "Antigravity CLI" : "Gemini 等模型额度"
+            : windowsAntigravity ? "Antigravity CLI" : source} · {removed ? "未启用" : choosesAntigravitySource && !connectionSource ? "请选择连接方式"
+              : statuses[id] ?? (native ? "正在检查" : "未连接")}</small></div>
         </div>
         <div className="subscription-setting-actions">
-          {!removed && <button type="button" aria-label={`管理 ${name} 登录`} disabled={!native} onClick={() => {
-            void invoke("open_subscription_login", { provider: id })
-              .then(() => setLoginMessage(`${name} 登录窗口已打开。完成后额度会自动更新。`))
-              .catch(error => setLoginMessage(String(error)));
-          }}>登录管理</button>}
-          <button type="button" aria-label={`${removed ? "添加" : "移除"} ${name}`} onClick={() => onChange(
+          {!removed && (choosesAntigravitySource ? <>
+            <select aria-label="Antigravity 连接方式" value={connectionSource} onChange={event => {
+              const selected = event.target.value;
+              setLoginMessage("");
+              onChange("antigravitySource", selected === "cli" || selected === "desktop" ? selected : null);
+            }}>
+              <option value="">选择连接方式</option>
+              <option value="cli">使用 CLI</option>
+              <option value="desktop">绑定桌面版</option>
+            </select>
+            {connectionSource === "cli" && <>
+              <button type="button" disabled={connectionDisabled} onClick={() => runConnection(id, "install")}>安装 CLI</button>
+              <button type="button" disabled={connectionDisabled} onClick={() => runConnection(id)}>检查连接</button>
+            </>}
+            {connectionSource === "desktop" && (
+              <button type="button" title="允许 QuotaDial 读取 Antigravity 桌面版的模型额度"
+                disabled={connectionDisabled} onClick={() => runConnection(id, "authorize")}>
+                {statuses[id] === "已连接" ? "打开桌面版" : "授权并连接桌面版"}
+              </button>
+            )}
+          </> : windowsAntigravity ? <>
+            <button type="button" disabled={connectionDisabled} onClick={() => runConnection(id, "install")}>安装 CLI</button>
+            <button type="button" disabled={connectionDisabled} onClick={() => runConnection(id)}>通过 CLI 登录</button>
+            <button type="button" disabled={connectionDisabled} onClick={() => runConnection(id, "check")}>检查连接</button>
+          </> : <>
+            {windows && id === "claude" && statuses[id] === "未检测到 CLI" &&
+              <button type="button" disabled={connectionDisabled} onClick={() => runConnection(id, "install")}>安装 Claude Code</button>}
+            <button type="button" aria-label={`${name} ${loginLabel}`} disabled={connectionDisabled}
+              onClick={() => runConnection(id)}>{loginSubmitting === id ? "连接中…" : loginLabel}</button>
+          </>)}
+          <button type="button" aria-label={`${removed ? "添加" : "移除"} ${name}`} aria-pressed={!removed} onClick={() => onChange(
             "disabledSubscriptions", removed ? disabled.filter(value => value !== id) : [...disabled, id],
-          )}>{removed ? "添加" : "移除"}</button>
+          )}>{removed ? "启用" : "已启用"}</button>
         </div>
       </div>;
     })}

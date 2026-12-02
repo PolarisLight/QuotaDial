@@ -78,6 +78,7 @@ pub struct TrayPanelSnapshot {
     pub connection_error: Option<String>,
     pub primary_quota: Option<QuotaView>,
     pub weekly_quota: Option<QuotaView>,
+    pub short_quota: Option<QuotaView>,
     pub forecast_status: Option<ForecastStatus>,
     pub latest_daily_tokens: Option<i64>,
     pub project_count: usize,
@@ -111,6 +112,12 @@ impl From<&DashboardSnapshot> for TrayPanelSnapshot {
                 .iter()
                 .chain(&snapshot.other_quotas)
                 .find(|quota| quota.window_duration_mins == 10_080)
+                .cloned(),
+            short_quota: snapshot
+                .primary_quota
+                .iter()
+                .chain(&snapshot.other_quotas)
+                .find(|quota| quota.window_duration_mins == 300)
                 .cloned(),
             forecast_status: snapshot.forecast.as_ref().map(|forecast| forecast.status),
             latest_daily_tokens,

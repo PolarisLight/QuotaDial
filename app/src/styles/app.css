@@ -1743,6 +1743,12 @@ h2 {
   color: var(--muted);
 }
 
+.settings-field-note {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
 .subscription-setting-actions {
   flex-wrap: wrap;
 }

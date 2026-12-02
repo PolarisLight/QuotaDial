@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { ArrowRight, ArrowSquareOut, GearSix, Power, Wallet } from "@phosphor-icons/react";
 import { type CSSProperties, useEffect, useState } from "react";
 import { backend } from "../lib/backend";
@@ -10,13 +11,14 @@ import { DashboardView } from "./Dashboard";
 import "./ProviderPreview.css";
 
 import { activeSubscriptions, quotaWindows, subscriptionPresets, type SubscriptionId, type WindowId } from "../lib/subscriptions";
-type Quota = { id: WindowId; remaining: number; resetsAt: number; remainingCount?: number | null; totalCount?: number | null };
+type Quota = { id: WindowId; remaining: number; resetsAt: number; resetApproximate?: boolean; remainingCount?: number | null; totalCount?: number | null };
 type Balance = { currency: string; total: string; granted: string | null; toppedUp: string | null };
 type Snapshot = { observedAt: number; windows: Quota[] };
 type Group = { name: string; quotas: Quota[] };
 type SubscriptionSnapshot = {
   observedAt?: number;
   source?: string;
+  cached?: boolean;
   groups: Group[];
   balances?: Balance[];
   available?: boolean;
@@ -148,7 +150,7 @@ function dateTime(milliseconds: number) {
 }
 
 function shortReset(quota?: Quota) {
-  return quota ? quota.resetsAt > 0 ? `${dateTime(quota.resetsAt * 1000)} 重置` : "重置时间未知" : "";
+  return quota ? quota.resetsAt > 0 ? `${quota.resetApproximate ? "约 " : ""}${dateTime(quota.resetsAt * 1000)} 重置` : "重置时间未知" : "";
 }
 
 export function ProviderPreview({ compact, live = false, initialProvider = null, embedded = false, overview = false,
@@ -224,20 +226,30 @@ export function ProviderPreview({ compact, live = false, initialProvider = null,
   useEffect(() => {
     if (!live) return;
     let active = true;
+    let requestId = 0;
+    const subscription = "__TAURI_INTERNALS__" in window
+      ? listen("providers://updated", () => void refresh()).catch(() => undefined)
+      : undefined;
     async function refresh() {
+      const request = ++requestId;
       try {
         const external = await invoke<ProviderInputs>("read_provider_snapshots", { includeTrends: selected !== null });
-        if (!active) return;
+        if (!active || request !== requestId) return;
         setInputs(external);
         setReadError(false);
       } catch {
-        if (active) setReadError(true);
+        if (active && request === requestId) setReadError(true);
       }
     }
     void refresh();
     window.addEventListener("focus", refresh);
     const timer = window.setInterval(() => void refresh(), 5000);
-    return () => { active = false; window.removeEventListener("focus", refresh); window.clearInterval(timer); };
+    return () => {
+      active = false;
+      void subscription?.then(unlisten => unlisten?.());
+      window.removeEventListener("focus", refresh);
+      window.clearInterval(timer);
+    };
   }, [live, selected]);
   const claudeSource = inputs?.subscriptions?.claude;
   const claude = live ? inputs?.claude ?? (claudeSource && {
@@ -257,9 +269,9 @@ export function ProviderPreview({ compact, live = false, initialProvider = null,
       groups: codexWeek ? [{ name: "Codex", quotas: [
         { id: "seven_day", remaining: codexWeek.remainingPercent, resetsAt: codexWeek.resetsAt },
       ] }] : [] },
-    claude: { observedAt: validClaude?.observedAt, source: claudeSource?.source,
+    claude: { observedAt: validClaude?.observedAt, source: claudeSource?.source, cached: claudeSource?.cached,
       groups: validClaude ? [{ name: "Claude Code", quotas: validClaude.windows }] : [] },
-    antigravity: { observedAt: anti?.observedAt, source: anti?.source, groups: antiGroups },
+    antigravity: { observedAt: anti?.observedAt, source: anti?.source, cached: anti?.cached, groups: antiGroups },
   };
   for (const custom of activeSettings?.customSubscriptions ?? []) {
     if (custom.remaining === null || (custom.connector && subscriptionPresets[custom.connector].api)) continue;
@@ -270,7 +282,9 @@ export function ProviderPreview({ compact, live = false, initialProvider = null,
   }
   const sources = registry.map(subscription => ({
     ...subscription,
-    liveSource: ["cli", "api"].includes(sourceData[subscription.id]?.source ?? ""),
+    liveSource: ["cli", "api", "desktop"].includes(sourceData[subscription.id]?.source ?? ""),
+    desktopSource: sourceData[subscription.id]?.source === "desktop",
+    cached: sourceData[subscription.id]?.cached,
     balances: sourceData[subscription.id]?.balances,
     available: sourceData[subscription.id]?.available,
     observed: sourceData[subscription.id]?.observedAt,
@@ -369,7 +383,9 @@ export function ProviderPreview({ compact, live = false, initialProvider = null,
             : live && selected === "antigravity" && !localAnti
               ? (localAnti === undefined ? "正在读取本机 Antigravity 会话。" : "尚未找到本机 Antigravity 会话记录。")
             : live && selected === "claude" && localUsage.claude === undefined ? "正在读取本机 Claude Code 会话。" : undefined,
-          source: live ? (provider.liveSource ? (isCustom ? "套餐 API · 自动刷新" : "官方 CLI · 自动刷新") : provider.source) : imported ? "已导入额度快照" : `示例数据 · ${provider.source}`,
+          source: live ? (provider.desktopSource ? "Antigravity 桌面版 · 模型额度"
+            : provider.liveSource ? (isCustom ? "套餐 API · 自动刷新" : "官方 CLI · 自动刷新") : provider.source)
+            : imported ? "已导入额度快照" : `示例数据 · ${provider.source}`,
           status: live ? (!quota ? "待采集"
             : quota.resetsAt > 0 && quota.resetsAt <= Date.now() / 1000 ? "上次记录" : "已读取额度") : undefined,
           onBack: () => setSelected(null),
@@ -484,13 +500,15 @@ export function ProviderPreview({ compact, live = false, initialProvider = null,
     }
   };
 
-  const rows = sources.map(({ id, name, groups, windows, source, observed, modelGroups, liveSource, primaryGroup, connector, balances }) => {
+  const rows = sources.map(({ id, name, groups, windows, source, observed, modelGroups, liveSource, primaryGroup, connector, balances, cached }) => {
     const mainGroup = primaryGroup ? groups.find(group => group.name === primaryGroup) : groups[0];
     const quotas = mainGroup?.quotas ?? [];
     const weekly = quotas.find(value => value.id === windows[0]);
     const short = quotas.find(value => value.id === windows[1]);
-    const stale = (id === "overview" && (codex?.isStale ?? tray.snapshot?.isStale))
-      || (liveSource && observed && Date.now() - observed > (activeSettings?.accountRefreshMins ?? 1) * 60_000 + 40_000)
+    const refreshMins = Math.max(activeSettings?.accountRefreshMins ?? 1,
+      id === "claude" && /^(Mac|Win)/.test(navigator.platform) ? 5 : 1);
+    const stale = cached || (id === "overview" && (codex?.isStale ?? tray.snapshot?.isStale))
+      || (liveSource && observed && Date.now() - observed > refreshMins * 60_000 + 40_000)
       || [weekly, short].some(quota => quota && quota.resetsAt > 0 && quota.resetsAt <= Date.now() / 1000);
     return { id, name, groups, weekly, short, observed, stale, modelGroups, source, windows, liveSource, primaryGroup,
       isBalance: connector === "deepseek", balance: balances?.[0],
@@ -501,7 +519,9 @@ export function ProviderPreview({ compact, live = false, initialProvider = null,
   const pageCount = Math.ceil(rows.length / trayPageSize);
   const currentPage = Math.min(trayPage, Math.max(0, pageCount - 1));
   const visibleRows = overview ? rows : rows.slice(currentPage * trayPageSize, (currentPage + 1) * trayPageSize);
-  const groupedPreview = overview ? groupedRows : groupedRows.filter(row => visibleRows.includes(row)).slice(0, 1);
+  const groupedPreview = overview ? groupedRows : groupedRows
+    .filter(row => visibleRows.includes(row) && !(compact && row.id === "antigravity"))
+    .slice(0, 1);
   const desktopPreview = new URLSearchParams(window.location.search).has("desktopPreview");
   const tokenLabel = (usage?: AccountUsageView | null) => {
     const latest = usage?.dailyUsageBuckets.at(-1);
@@ -542,7 +562,8 @@ export function ProviderPreview({ compact, live = false, initialProvider = null,
             "--quota-remaining": `${(outer?.remaining ?? 0) * 3.6}deg`,
             "--short-remaining": `${(short?.remaining ?? 0) * 3.6}deg`,
           } as CSSProperties;
-          const status = !outer && !balance ? "待采集" : stale ? "上次记录" : row.liveSource ? "自动采集" : row.id.startsWith("custom-") ? "手动额度" : "已采集";
+          const manual = id.startsWith("custom-") && !row.liveSource;
+          const status = !outer && !balance ? "待采集" : stale ? "上次记录" : manual ? "手动额度" : "已采集";
           return (
             <button key={id} type="button" className="subscription-row"
               aria-label={isBalance ? `${name} 使用详情，余额 ${balanceLabel}` :
@@ -556,8 +577,11 @@ export function ProviderPreview({ compact, live = false, initialProvider = null,
                 </small></span>
               </span>
               <span className="subscription-window"><strong>{isBalance ? balanceLabel : quotaPercent(weekly)}</strong>
+                {compact && !isBalance && weekly && <progress aria-label={`${quotaWindows[weekly.id].label}已用`} max={100} value={100 - weekly.remaining} />}
                 <small>{isBalance ? "账户余额" : `${quotaWindows[windows[0]].label} ${shortReset(weekly)}`}</small></span>
-              <span className="subscription-window"><strong>{quotaPercent(short)}</strong><small>{short ? `${quotaWindows[short.id].label} ${shortReset(short)}` : ""}</small></span>
+              <span className="subscription-window"><strong>{quotaPercent(short)}</strong>
+                {compact && short && <progress aria-label={`${quotaWindows[short.id].label}已用`} max={100} value={100 - short.remaining} />}
+                <small>{short ? `${quotaWindows[short.id].label} ${shortReset(short)}` : ""}</small></span>
               {overview && <span className="subscription-observation"><strong className={stale ? "source-stale" : ""}>{status}</strong>
                 <small>{observed ? dateTime(observed) : !live ? dateTime(observedAt * 1000) : "—"}</small></span>}
               <ArrowRight size={overview ? 17 : 13} />
@@ -575,7 +599,7 @@ export function ProviderPreview({ compact, live = false, initialProvider = null,
               {row.windows.map(window => {
                 const quota = group.quotas.find(value => value.id === window);
                 return <span className="model-window" key={window}>
-                  <b>{quotaPercent(quota)}</b><small>{quota?.resetsAt ? dateTime(quota.resetsAt * 1000) : "—"}</small>
+                  <b>{quotaPercent(quota)}</b><small>{quota?.resetsAt ? shortReset(quota) : "—"}</small>
                 </span>;
               })}
             </li>
